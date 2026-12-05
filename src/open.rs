@@ -16,12 +16,19 @@ const PORT_FILE: &str = "instance.port";
 const GREETING: &str = "iris";
 const MAX_REQUEST: u64 = 8 * 1024;
 
-pub fn push(paths: impl IntoIterator<Item = PathBuf>) {
-    INBOX.lock().unwrap().extend(paths.into_iter().filter(|p| is_config(p)));
+/// Encola los `.iris` y trae la ventana al frente. Si no hay ninguno no toca nada: se llama en
+/// cada fotograma con lo soltado sobre la ventana, casi siempre vacío. Devuelve si encoló algo.
+pub fn push(paths: impl IntoIterator<Item = PathBuf>) -> bool {
+    let paths: Vec<PathBuf> = paths.into_iter().filter(|p| is_config(p)).collect();
+    if paths.is_empty() {
+        return false;
+    }
+    INBOX.lock().unwrap().extend(paths);
     if let Some(ctx) = WAKE.get() {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         ctx.request_repaint();
     }
+    true
 }
 
 pub fn take() -> Vec<PathBuf> {
@@ -111,6 +118,12 @@ pub fn install_finder_handler() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_to_open_does_not_ask_for_focus() {
+        assert!(!push(Vec::new()));
+        assert!(!push([PathBuf::from("notas.txt")]));
+    }
 
     #[test]
     fn a_second_instance_hands_its_files_to_the_first() {

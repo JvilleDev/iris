@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compila el binario universal (Apple Silicon + Intel) y genera dist/*.dmg y dist/*.pkg.
+# Compila el binario universal (Apple Silicon + Intel) y genera el .dmg en dist/.
 set -e
 cd "$(dirname "$0")/../.."
 VERSION="${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}"
@@ -18,10 +18,3 @@ rm -rf "$STAGE" && mkdir -p "$STAGE"
 cp -R target/Iris.app "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname Iris -srcfolder "$STAGE" -ov -format UDZO "dist/$NAME.dmg"
-# Sin «relocatable»: el .pkg instala siempre en /Applications, no sobre otra copia que encuentre.
-ROOT=target/pkgroot
-rm -rf "$ROOT" && mkdir -p "$ROOT"
-cp -R target/Iris.app "$ROOT/"
-pkgbuild --analyze --root "$ROOT" target/components.plist
-plutil -replace 0.BundleIsRelocatable -bool false target/components.plist
-pkgbuild --root "$ROOT" --component-plist target/components.plist --scripts packaging/macos/scripts --install-location /Applications --identifier local.johann.Iris --version "$VERSION" "dist/$NAME.pkg"

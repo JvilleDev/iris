@@ -43,7 +43,7 @@ Compatible con **Dahua, Hikvision, Reolink, ONVIF** y cualquier URL **RTSP** gen
 | Sistema | Instalador | Alternativa |
 |---|---|---|
 | Windows 10/11 x64 | [Iris-windows-x64-setup.exe](https://github.com/JvilleDev/iris/releases/latest/download/Iris-windows-x64-setup.exe) | [.exe portable](https://github.com/JvilleDev/iris/releases/latest/download/Iris-windows-x64-portable.exe) |
-| macOS 14+ (Apple Silicon e Intel) | [Iris-macos-universal.dmg](https://github.com/JvilleDev/iris/releases/latest/download/Iris-macos-universal.dmg) | [.pkg](https://github.com/JvilleDev/iris/releases/latest/download/Iris-macos-universal.pkg) |
+| macOS 14+ (Apple Silicon e Intel) | [Iris-macos-universal.dmg](https://github.com/JvilleDev/iris/releases/latest/download/Iris-macos-universal.dmg) | — |
 
 **Iris necesita ffmpeg** para decodificar el video (no va incluido):
 
@@ -98,7 +98,7 @@ cargo run --release
 | Recompilar y reiniciar al guardar (macOS) | `./watch.sh` |
 | Pruebas | `cargo test` |
 | `.app` para macOS | `./bundle.sh` |
-| `.dmg` y `.pkg` universales | `./packaging/macos/package.sh` |
+| `.dmg` universal | `./packaging/macos/package.sh` |
 | `.exe` en Windows | `cargo build --release` |
 
 ### Publicar un release

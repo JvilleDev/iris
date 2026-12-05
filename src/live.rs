@@ -324,11 +324,11 @@ impl App {
                     }
                 }
                 hresp.context_menu(|ui| {
-                    if !scanning && widgets::ghost(ui, Some(Icon::Refresh), "Volver a detectar canales").clicked() {
+                    if !scanning && widgets::menu_item(ui, Some(Icon::Refresh), "Volver a detectar canales").clicked() {
                         rescan = Some(host.id);
                         ui.close();
                     }
-                    if widgets::ghost(ui, Some(Icon::Pen), "Editar host…").clicked() {
+                    if widgets::menu_item(ui, Some(Icon::Pen), "Editar host…").clicked() {
                         edit_host = Some(host.id);
                         ui.close();
                     }
@@ -425,26 +425,26 @@ impl App {
                         }
                     }
                     resp.context_menu(|ui| {
-                        if widgets::ghost(ui, None, "Añadir a la rejilla").clicked() {
+                        if widgets::menu_item(ui, Some(Icon::Plus), "Añadir a la rejilla").clicked() {
                             place = Some(ch.id);
                             ui.close();
                         }
-                        if widgets::ghost(ui, None, "Abrir en pantalla completa").clicked() {
+                        if widgets::menu_item(ui, Some(Icon::Expand), "Abrir en pantalla completa").clicked() {
                             open_fs = Some(ch.id);
                             ui.close();
                         }
-                        if widgets::ghost(ui, Some(Icon::Pen), "Cambiar nombre…").clicked() {
+                        if widgets::menu_item(ui, Some(Icon::Pen), "Cambiar nombre…").clicked() {
                             rename = Some((host.id, ch.id, ch.name.clone()));
                             ui.close();
                         }
-                        if widgets::ghost(ui, Some(Icon::Copy), "Copiar URL RTSP (sin clave)").clicked() {
+                        if widgets::menu_item(ui, Some(Icon::Copy), "Copiar URL RTSP (sin clave)").clicked() {
                             if let Some(a) = active {
                                 let url = a.sub_url.split('@').next_back().map(|s| format!("rtsp://{s}")).unwrap_or_default();
                                 ui.ctx().copy_text(url);
                             }
                             ui.close();
                         }
-                        if widgets::ghost(ui, Some(Icon::Pen), "Editar host…").clicked() {
+                        if widgets::menu_item(ui, Some(Icon::Pen), "Editar host…").clicked() {
                             edit_host = Some(host.id);
                             ui.close();
                         }
@@ -571,25 +571,25 @@ impl App {
                     select = Some(idx);
                 }
                 resp.context_menu(|ui| {
-                    if widgets::ghost(ui, Some(Icon::Expand), "Pantalla completa").clicked() {
+                    if widgets::menu_item(ui, Some(Icon::Expand), "Pantalla completa").clicked() {
                         open = Some(ch.clone());
                         ui.close();
                     }
                     let to = if ch.quality == Quality::Main { "SD" } else { "HD" };
-                    if widgets::ghost(ui, None, &format!("Calidad: cambiar a {to}")).clicked() {
-                        toggle_q = Some(ch.host_id);
+                    if widgets::menu_item(ui, None, &format!("Calidad: cambiar a {to}")).clicked() {
+                        toggle_q = Some(ch.id);
                         ui.close();
                     }
-                    if widgets::ghost(ui, Some(Icon::Refresh), "Reconectar").clicked() {
+                    if widgets::menu_item(ui, Some(Icon::Refresh), "Reconectar").clicked() {
                         reconnect = Some(ch.id);
                         ui.close();
                     }
-                    if self.can_play_recordings(ch.host_id) && widgets::ghost(ui, Some(Icon::History), "Ver grabaciones").clicked() {
+                    if self.can_play_recordings(ch.host_id) && widgets::menu_item(ui, Some(Icon::History), "Ver grabaciones").clicked() {
                         ui.ctx().data_mut(|d| d.insert_temp(idn("recordings-req"), ch.id));
                         ui.close();
                     }
                     ui.separator();
-                    if widgets::ghost(ui, Some(Icon::Close), "Quitar de la rejilla").clicked() {
+                    if widgets::menu_item(ui, Some(Icon::Close), "Quitar de la rejilla").clicked() {
                         remove = Some(ch.id);
                         ui.close();
                     }
@@ -637,11 +637,9 @@ impl App {
         if let Some(id) = remove {
             self.store.remove_from_grid(id);
         }
-        if let Some(h) = toggle_q {
-            self.store.toggle_quality(h);
-            for a in all.iter().filter(|a| a.host_id == h) {
-                self.retry.push(a.id);
-            }
+        // Sin reconectar: el flujo actual se sigue viendo hasta que el nuevo dé imagen.
+        if let Some(id) = toggle_q {
+            self.store.toggle_quality(id);
         }
         if let Some(id) = reconnect {
             self.retry.push(id);
@@ -706,10 +704,9 @@ impl App {
             }
             if key(egui::Key::H) {
                 if let Some(a) = find(self) {
-                    self.store.toggle_quality(a.host_id);
-                    self.retry.push(a.id);
+                    self.store.toggle_quality(a.id);
                     let quality = if find(self).is_some_and(|a| a.quality == Quality::Main) { "HD" } else { "SD" };
-                    self.shortcut("H", format!("{}: calidad {quality} en todas sus cámaras", a.host_name));
+                    self.shortcut("H", format!("{}: calidad {quality}", a.channel_name));
                 }
             }
             if key(egui::Key::R) {

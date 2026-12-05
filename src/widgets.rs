@@ -81,6 +81,31 @@ pub fn button(ui: &mut Ui, kind: Kind, icon: Option<Icon>, label: &str, height: 
     resp
 }
 
+/// Opción de un menú contextual: ocupa todo el ancho del menú, con el texto alineado a la
+/// izquierda y el hueco del icono reservado aunque no lo tenga.
+pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str) -> Response {
+    let font = theme::font_strong();
+    let width = 10.0 + 22.0 + text_width(ui, label, &font) + 16.0;
+    // `at_least`, no `exact`: el menú justifica sus filas y así llegan hasta el borde.
+    let (rect, resp) = ui.allocate_at_least(Vec2::new(width, 28.0), Sense::click());
+    let hov = resp.hovered() && ui.is_enabled();
+    let h = anim::toggle(ui.ctx(), resp.id.with("hover"), hov, anim::INSTANT);
+    let down = resp.is_pointer_button_down_on();
+    let fill = if down { c::ACTIVE } else { c::RAISED.gamma_multiply(h) };
+    let fg = anim::mix(c::TEXT2, c::TEXT, h);
+    let p = ui.painter();
+    p.rect_filled(rect, r::MD, fill);
+    if let Some(icon) = icon {
+        icons::paint(p, icon, Pos2::new(rect.min.x + 18.0, rect.center().y), 16.0, fg);
+    }
+    p.text(Pos2::new(rect.min.x + 32.0, rect.center().y), Align2::LEFT_CENTER, label, font, fg);
+    focus_ring(ui, &resp, r::MD);
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 pub fn primary(ui: &mut Ui, icon: Option<Icon>, label: &str) -> Response {
     button(ui, Kind::Primary, icon, label, 28.0)
 }
@@ -413,4 +438,25 @@ pub fn keycap(ui: &mut Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 18.0), Sense::hover());
     ui.painter().rect(rect, r::SM, c::ACTIVE, Stroke::new(1.0, c::B_STRONG), StrokeKind::Inside);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, font, c::TEXT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_items_fill_the_menu_whatever_their_text() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut widths = vec![];
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.set_max_width(320.0);
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                widths = vec![menu_item(ui, None, "Abrir").rect.width(), menu_item(ui, Some(Icon::Pen), "Actualizar con la rejilla actual").rect.width()];
+            });
+        });
+        // Aquí no hay quien pinte: las texturas de las fuentes se descartan a propósito.
+        out.textures_delta.clear();
+        assert_eq!(widths[0], widths[1], "{widths:?}");
+    }
 }

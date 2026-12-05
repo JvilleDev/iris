@@ -295,15 +295,11 @@ impl Store {
         self.save();
     }
 
-    /// Alterna todos los canales del host entre sub y main.
-    pub fn toggle_quality(&mut self, host_id: Uuid) {
-        if let Some(h) = self.hosts.iter_mut().find(|h| h.id == host_id) {
-            let target = if h.channels.first().map(|c| c.stream) == Some(Quality::Sub) { Quality::Main } else { Quality::Sub };
-            for c in &mut h.channels {
-                c.stream = target;
-            }
-            self.save();
-        }
+    /// Alterna la calidad de un canal entre sub y main; los demás se quedan como están.
+    pub fn toggle_quality(&mut self, ch: Uuid) {
+        let Some(c) = self.hosts.iter_mut().flat_map(|h| &mut h.channels).find(|c| c.id == ch) else { return };
+        c.stream = if c.stream == Quality::Sub { Quality::Main } else { Quality::Sub };
+        self.save();
     }
 
     /// Guarda la info consultada, sin perder lo que ya se sabía (p. ej. el n.º de serie

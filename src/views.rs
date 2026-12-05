@@ -58,19 +58,19 @@ impl App {
                         action = Some(Action::Open(view.id));
                     }
                     resp.context_menu(|ui| {
-                        if widgets::ghost(ui, Some(Icon::Grid), "Abrir").clicked() {
+                        if widgets::menu_item(ui, Some(Icon::Grid), "Abrir").clicked() {
                             action = Some(Action::Open(view.id));
                             ui.close();
                         }
-                        if widgets::ghost(ui, Some(Icon::Refresh), "Actualizar con la rejilla actual").clicked() {
+                        if widgets::menu_item(ui, Some(Icon::Refresh), "Actualizar con la rejilla actual").clicked() {
                             action = Some(Action::Update(view.id));
                             ui.close();
                         }
-                        if widgets::ghost(ui, Some(Icon::Pen), "Renombrar…").clicked() {
+                        if widgets::menu_item(ui, Some(Icon::Pen), "Renombrar…").clicked() {
                             action = Some(Action::Rename(view.id, view.name.clone()));
                             ui.close();
                         }
-                        if widgets::ghost(ui, Some(Icon::Trash), "Borrar vista").clicked() {
+                        if widgets::menu_item(ui, Some(Icon::Trash), "Borrar vista").clicked() {
                             action = Some(Action::Remove(view.id));
                             ui.close();
                         }
