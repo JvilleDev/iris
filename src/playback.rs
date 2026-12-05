@@ -511,7 +511,8 @@ impl App {
                 icons::paint(ui.painter(), Icon::Drive, Pos2::new(hr.min.x + 34.0, hr.min.y + 14.0), 16.0, c::TEXT2);
                 let name = truncated(ui.painter(), &host.name, theme::font_strong(), c::TEXT, hr.width() - 56.0);
                 ui.painter().galley(Pos2::new(hr.min.x + 48.0, hr.min.y + 14.0 - name.size().y / 2.0), name, c::TEXT);
-                let sub = format!("{} · {} {}", host.host, own.len(), if own.len() == 1 { "canal" } else { "canales" });
+                let addr = if host.via_serial().is_some() { host.address() } else { host.host.clone() };
+                let sub = format!("{addr} · {} {}", own.len(), if own.len() == 1 { "canal" } else { "canales" });
                 ui.painter().text(Pos2::new(hr.min.x + 48.0, hr.min.y + 29.0), Align2::LEFT_CENTER, sub, theme::font_mono_small(), c::TEXT2);
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

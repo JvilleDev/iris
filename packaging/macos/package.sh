@@ -24,4 +24,4 @@ rm -rf "$ROOT" && mkdir -p "$ROOT"
 cp -R target/Iris.app "$ROOT/"
 pkgbuild --analyze --root "$ROOT" target/components.plist
 plutil -replace 0.BundleIsRelocatable -bool false target/components.plist
-pkgbuild --root "$ROOT" --component-plist target/components.plist --install-location /Applications --identifier local.johann.Iris --version "$VERSION" "dist/$NAME.pkg"
+pkgbuild --root "$ROOT" --component-plist target/components.plist --scripts packaging/macos/scripts --install-location /Applications --identifier local.johann.Iris --version "$VERSION" "dist/$NAME.pkg"

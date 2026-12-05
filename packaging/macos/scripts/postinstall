@@ -1,0 +1,5 @@
+#!/bin/sh
+# El .pkg instala como root; con el grupo admin pudiendo escribir, Iris puede actualizarse sola.
+APP="$2/Iris.app"
+chgrp -R admin "$APP"
+chmod -R g+w "$APP"

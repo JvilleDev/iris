@@ -254,7 +254,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 28.0).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for host in hosts.iter().filter(|h| !h.channels.is_empty()) {
-                let matches_host = q.is_empty() || host.name.to_lowercase().contains(&q) || host.host.contains(&q);
+                let matches_host = q.is_empty() || host.name.to_lowercase().contains(&q) || host.address().to_lowercase().contains(&q);
                 let chans: Vec<&Channel> = host
                     .channels
                     .iter()
@@ -285,7 +285,7 @@ impl App {
                 let scanning = self.scanning_hosts.contains(&host.id);
                 let name = truncated(ui.painter(), &host.name, theme::font_strong(), c::TEXT, hr.width() - 56.0);
                 ui.painter().galley(Pos2::new(hr.min.x + 48.0, hr.min.y + 14.0 - name.size().y / 2.0), name, c::TEXT);
-                let sub = if scanning { "Detectando canales…".to_string() } else { format!("{}:{}", host.host, host.port) };
+                let sub = if scanning { "Detectando canales…".to_string() } else { host.address() };
                 ui.painter().text(Pos2::new(hr.min.x + 48.0, hr.min.y + 29.0), Align2::LEFT_CENTER, sub, theme::font_mono_small(), if scanning { c::CONNECTING } else { c::TEXT2 });
                 let hresp = hresp.on_hover_text("Doble clic: abrir todos los canales");
                 if hresp.double_clicked() {

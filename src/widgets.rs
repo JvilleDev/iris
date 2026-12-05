@@ -161,6 +161,45 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id: Id, value: &mut T, option
     changed
 }
 
+/// Elección entre pocas opciones en un formulario: todo el ancho, partes iguales, icono y texto,
+/// con el alto de un campo. Devuelve `true` si cambió.
+pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, id: Id, value: &mut T, options: &[(T, &str, Icon)]) -> bool {
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+    ui.painter().rect(outer, r::MD, c::PANEL, Stroke::new(1.0, c::B_DEFAULT), StrokeKind::Inside);
+    let inner = outer.shrink(3.0);
+    let w = inner.width() / options.len() as f32;
+    let segment = |i: f32| Rect::from_min_size(Pos2::new(inner.min.x + w * i, inner.min.y), Vec2::new(w, inner.height()));
+    let selected_index = options.iter().position(|o| o.0 == *value).unwrap_or(0);
+    // El fondo activo se desliza hacia la opción elegida.
+    let slide = ui.ctx().animate_value_with_time(id.with("slide"), selected_index as f32, 0.16);
+    ui.painter().rect(segment(slide), r::SM, c::ACTIVE, Stroke::new(1.0, c::B_STRONG), StrokeKind::Inside);
+    let font = theme::font_strong();
+    let mut changed = false;
+    for (i, (val, label, icon)) in options.iter().enumerate() {
+        let rect = segment(i as f32);
+        let resp = ui.interact(rect, id.with(i), Sense::click());
+        let selected = *val == *value;
+        let hover = anim::toggle(ui.ctx(), id.with(("hover", i)), resp.hovered() && !selected, anim::INSTANT);
+        let on = anim::toggle(ui.ctx(), id.with(("on", i)), selected, anim::BASE);
+        if hover > 0.0 {
+            ui.painter().rect_filled(rect, r::SM, c::RAISED.gamma_multiply(hover));
+        }
+        let fg = anim::mix(c::TEXT2, c::TEXT, on.max(hover));
+        let x = rect.center().x - (16.0 + 8.0 + text_width(ui, label, &font)) / 2.0;
+        icons::paint(ui.painter(), *icon, Pos2::new(x + 8.0, rect.center().y), 16.0, anim::mix(fg, c::ACCENT, on));
+        ui.painter().text(Pos2::new(x + 24.0, rect.center().y), Align2::LEFT_CENTER, label, font.clone(), fg);
+        focus_ring(ui, &resp, r::SM);
+        if resp.hovered() && !selected {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() && !selected {
+            *value = *val;
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Chip informativo: fondo = tinte del semántico, texto sólido.
 pub fn chip(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let font = theme::font_mono_small();

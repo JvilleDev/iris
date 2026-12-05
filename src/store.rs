@@ -72,7 +72,7 @@ impl Store {
                     channel_number: c.channel_number,
                     quality: c.stream,
                     host_name: h.name.clone(),
-                    host_addr: h.host.clone(),
+                    host_addr: if h.via_serial().is_some() { h.address() } else { h.host.clone() },
                     channel_name: c.name.clone(),
                     sub_url: h.rtsp_url(c, Quality::Sub),
                     main_url: h.rtsp_url(c, Quality::Main),

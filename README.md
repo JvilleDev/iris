@@ -25,7 +25,8 @@
 |---|---|
 | 🎥 **En vivo** | Rejillas 2×2, 3×3, 4×4 y 1+5 con páginas, pantalla completa con zoom y desplazamiento. |
 | 🔎 **Descubrimiento** | Encuentra equipos en la red con ONVIF (WS-Discovery) y escaneo de puertos RTSP. |
-| 🌐 **P2P Dahua** | Conecta con NVR fuera de tu red por número de serie, sin abrir puertos. |
+| 🌐 **P2P Dahua** | Añade un NVR solo con su número de serie y credenciales, sin estar en su red ni abrir puertos. |
+| 🔄 **Actualizaciones** | Los paquetes publicados se actualizan solos; basta con reiniciar. |
 | ⏪ **Grabaciones** | Busca en NVR Dahua, reproduce y guarda tramos de hasta 1 h en MP4. |
 | 🧍 **Detección de personas** | Con Vision, en la vista HD (solo macOS). |
 | 🪶 **Nativo** | Sin Electron ni navegador: un binario en Rust + egui. |
@@ -61,10 +62,17 @@ brew install ffmpeg       # macOS
 2. Arrastra sus canales a la rejilla de **En vivo**.
 3. Doble clic en una celda para verla a pantalla completa.
 
-Los NVR Dahua (y derivados) sin puerto accesible se pueden ver por **P2P**: tras consultar la
-información del equipo una vez (detecta y guarda el serie), activa «Conectar por P2P» en su
-formulario. El protocolo no tiene documentación oficial; está reconstruido por ingeniería inversa
-en [`src/p2p.rs`](src/p2p.rs).
+Los NVR Dahua (y derivados) sin puerto accesible se pueden ver por **P2P**: al añadir el host,
+elige «Serial (P2P)» y escribe el serial (está en la etiqueta del equipo) y sus credenciales.
+«Probar conexión» abre el túnel antes de guardar. El protocolo no tiene documentación oficial; está
+reconstruido por ingeniería inversa en [`src/p2p.rs`](src/p2p.rs).
+
+## 🔄 Actualizaciones
+
+Al abrir, y cada 6 h, Iris mira si hay un release nuevo. Si lo hay, lo descarga, comprueba su
+SHA-256, reemplaza la app, borra la descarga y muestra «Reiniciar para actualizar». Si no puede
+escribir donde está instalada, ofrece descargarla a mano. `IRIS_NO_UPDATE=1` lo desactiva; las
+compilaciones locales no se actualizan.
 
 ## 🛠 Desarrollo
 

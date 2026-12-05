@@ -28,6 +28,35 @@ pub fn validate(name: &str, host: &str, port: &str) -> [Option<&'static str>; 3]
     [n, hv, pv]
 }
 
+/// Validación del alta por P2P: (nombre, número de serie, —). `serial` ya normalizado.
+pub fn validate_p2p(name: &str, serial: &str) -> [Option<&'static str>; 3] {
+    let n = validate(name, "x", "")[0];
+    // Los de fábrica tienen 15; se admite margen para derivados. Va dentro de una ruta: solo letras y cifras.
+    let valid = (10..=32).contains(&serial.len()) && serial.chars().all(|ch| ch.is_ascii_alphanumeric());
+    [n, (!valid).then_some("Serial no válido"), None]
+}
+
+/// El host tal como se guardará (o se probará) con lo escrito en el formulario.
+fn form_host(host: &Host, port_text: &str, serial: &str, info: Option<&crate::deviceinfo::DeviceInfo>) -> Host {
+    let mut host = host.clone();
+    host.name = host.name.trim().to_string();
+    host.host = host.host.trim().to_string();
+    if host.p2p {
+        host.brand = Brand::Dahua;
+    }
+    host.port = if host.p2p || port_text.trim().is_empty() { host.brand.default_port().to_string() } else { port_text.trim().to_string() };
+    host.info = if host.p2p {
+        let serial = normalize_serial(serial);
+        // La información de otro serie no vale para este.
+        let mut info = info.filter(|i| i.serial == serial).cloned().unwrap_or_default();
+        info.serial = serial;
+        Some(info)
+    } else {
+        info.filter(|i| !i.is_empty()).cloned()
+    };
+    host
+}
+
 fn kind_label(kind: crate::deviceinfo::DeviceKind) -> &'static str {
     match kind {
         crate::deviceinfo::DeviceKind::Nvr => "NVR / Grabador",
@@ -50,7 +79,7 @@ fn info_fields(info: &crate::deviceinfo::DeviceInfo) -> Vec<(&'static str, Strin
 
 /// Lo que muestra la ventana «Información» de un host guardado. Nunca la contraseña.
 fn host_fields(host: &Host) -> Vec<(&'static str, String)> {
-    let mut out = vec![("Marca", host.brand.label().to_string()), ("Dirección", format!("{}:{}", host.host, host.port))];
+    let mut out = vec![("Marca", host.brand.label().to_string()), ("Dirección", host.address())];
     if !host.username.is_empty() {
         out.push(("Usuario", host.username.clone()));
     }
@@ -273,8 +302,9 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 ui.label(RichText::new(format!("{} ·", host.brand.label())).font(theme::font_small()).color(c::TEXT2));
-                                if host.p2p {
+                                if let Some(serial) = host.via_serial() {
                                     widgets::chip(ui, "P2P", c::ACCENT);
+                                    ui.label(RichText::new(serial).font(theme::font_mono()).color(c::TEXT));
                                 } else {
                                     ui.label(RichText::new(format!("{}:{}", host.host, host.port)).font(theme::font_mono()).color(c::TEXT));
                                 }
@@ -376,7 +406,7 @@ impl App {
         let mut save = false;
         let mut cancel = false;
         let mut probe = false;
-        let errors = validate(&host.name, &host.host, &form.port_text);
+        let errors = if host.p2p { validate_p2p(&host.name, &normalize_serial(&form.serial)) } else { validate(&host.name, &host.host, &form.port_text) };
         let show = |i: usize, form: &crate::app::HostForm| form.touched[i] || form.submitted;
         let title = if form.existing { "Editar host" } else { "Añadir host" };
 
@@ -407,37 +437,60 @@ impl App {
             if let (true, Some(e)) = (show(0, &form), errors[0]) {
                 widgets::field_error(ui, e);
             }
-            widgets::field_label(ui, "Marca / protocolo");
-            let before = host.brand;
-            egui::ComboBox::from_id_salt("brand").width(ui.available_width()).selected_text(host.brand.label()).show_ui(ui, |ui| {
-                for b in Brand::ALL {
-                    ui.selectable_value(&mut host.brand, b, b.label());
-                }
-            });
-            if host.brand != before && (form.port_text.is_empty() || form.port_text == before.default_port()) {
-                form.port_text.clear();
+            widgets::field_label(ui, "Conectar por");
+            if widgets::choice(ui, idn("conn-mode"), &mut host.p2p, &[(false, "Dirección IP", Icon::Drive), (true, "Serial (P2P)", Icon::Broadcast)]) {
+                form.touched[1] = false;
+                form.submitted = false;
+                form.probe_error = None;
             }
-            ui.columns_const(|[a, b]| {
-                a.set_width(a.available_width());
-                widgets::field_label(a, "Dirección IP / host");
-                let r2 = widgets::text_input(a, &mut host.host, "192.168.1.40", None, true, 32.0, show(1, &form) && errors[1].is_some(), false);
+            if host.p2p {
+                widgets::field_label(ui, "Serial");
+                let serial_err = show(1, &form) && errors[1].is_some();
+                let r2 = widgets::text_input(ui, &mut form.serial, "El de la etiqueta del equipo", None, true, 32.0, serial_err, false);
+                if r2.changed() {
+                    form.probe_error = None;
+                    form.info = form.info.take().filter(|i| i.serial == normalize_serial(&form.serial));
+                }
                 if r2.lost_focus() {
                     form.touched[1] = true;
                 }
                 if let (true, Some(e)) = (show(1, &form), errors[1]) {
-                    widgets::field_error(a, e);
+                    widgets::field_error(ui, e);
                 }
-                widgets::field_label(b, "Puerto");
-                let hint = host.brand.default_port().to_string();
-                let port_err = show(2, &form) && errors[2].is_some();
-                let r3 = widgets::text_input(b, &mut form.port_text, &hint, None, true, 32.0, port_err, false);
-                if r3.lost_focus() {
-                    form.touched[2] = true;
+                widgets::muted(ui, "NVR Dahua y derivados, con P2P activado. No hace falta estar en su red ni abrir puertos.");
+            } else {
+                widgets::field_label(ui, "Marca / protocolo");
+                let before = host.brand;
+                egui::ComboBox::from_id_salt("brand").width(ui.available_width()).selected_text(host.brand.label()).show_ui(ui, |ui| {
+                    for b in Brand::ALL {
+                        ui.selectable_value(&mut host.brand, b, b.label());
+                    }
+                });
+                if host.brand != before && (form.port_text.is_empty() || form.port_text == before.default_port()) {
+                    form.port_text.clear();
                 }
-                if let (true, Some(e)) = (show(2, &form), errors[2]) {
-                    widgets::field_error(b, e);
-                }
-            });
+                ui.columns_const(|[a, b]| {
+                    a.set_width(a.available_width());
+                    widgets::field_label(a, "Dirección IP / host");
+                    let r2 = widgets::text_input(a, &mut host.host, "192.168.1.40", None, true, 32.0, show(1, &form) && errors[1].is_some(), false);
+                    if r2.lost_focus() {
+                        form.touched[1] = true;
+                    }
+                    if let (true, Some(e)) = (show(1, &form), errors[1]) {
+                        widgets::field_error(a, e);
+                    }
+                    widgets::field_label(b, "Puerto");
+                    let hint = host.brand.default_port().to_string();
+                    let port_err = show(2, &form) && errors[2].is_some();
+                    let r3 = widgets::text_input(b, &mut form.port_text, &hint, None, true, 32.0, port_err, false);
+                    if r3.lost_focus() {
+                        form.touched[2] = true;
+                    }
+                    if let (true, Some(e)) = (show(2, &form), errors[2]) {
+                        widgets::field_error(b, e);
+                    }
+                });
+            }
             ui.add_space(4.0);
             widgets::overline(ui, "Credenciales");
             ui.columns_const(|[a, b]| {
@@ -461,17 +514,25 @@ impl App {
             ui.add_space(8.0);
             // Información del equipo antes de guardar: ¿es un NVR/DVR o una cámara?
             ui.horizontal(|ui| {
-                let can = !host.host.trim().is_empty() && !form.probing;
+                let can = !form.probing && if host.p2p { errors[1].is_none() } else { !host.host.trim().is_empty() };
+                let (label, tip) = match (host.p2p, form.info.is_some()) {
+                    (true, _) => ("Probar conexión", "Abre el túnel P2P y consulta el equipo sin guardarlo; puede tardar unos segundos"),
+                    (false, true) => ("Volver a consultar", "Consulta el equipo (ONVIF, API del fabricante, ARP y puertos) sin guardarlo"),
+                    (false, false) => ("Obtener información", "Consulta el equipo (ONVIF, API del fabricante, ARP y puertos) sin guardarlo"),
+                };
                 ui.add_enabled_ui(can, |ui| {
-                    if widgets::secondary(ui, Some(Icon::Search), if form.info.is_some() { "Volver a consultar" } else { "Obtener información" }).on_hover_text("Consulta el equipo (ONVIF, API del fabricante, ARP y puertos) sin guardarlo").clicked() {
+                    if widgets::secondary(ui, Some(Icon::Search), label).on_hover_text(tip).clicked() {
                         probe = true;
                     }
                 });
                 if form.probing {
                     widgets::spinner(ui, 14.0, c::CONNECTING);
-                    ui.label(RichText::new("Consultando…").font(theme::font_small()).color(c::CONNECTING));
+                    ui.label(RichText::new(if host.p2p { "Abriendo túnel…" } else { "Consultando…" }).font(theme::font_small()).color(c::CONNECTING));
                 }
             });
+            if let Some(e) = &form.probe_error {
+                widgets::field_error(ui, e);
+            }
             if let Some(info) = form.info.clone() {
                 ui.add_space(4.0);
                 egui::Frame::new().fill(c::RAISED).stroke(Stroke::new(1.0, c::B_SUBTLE)).corner_radius(r::LG).inner_margin(12).show(ui, |ui| {
@@ -481,7 +542,7 @@ impl App {
                 // Sugerir la marca correcta si el equipo se identificó como Dahua/Hikvision/Reolink.
                 let m = info.manufacturer.to_lowercase();
                 let suggested = [("dahua", Brand::Dahua), ("hikvision", Brand::Hikvision), ("reolink", Brand::Reolink)].into_iter().find(|(k, _)| m.starts_with(k)).map(|(_, b)| b);
-                if let Some(b) = suggested.filter(|b| *b != host.brand) {
+                if let Some(b) = suggested.filter(|b| *b != host.brand && !host.p2p) {
                     ui.horizontal(|ui| {
                         widgets::muted(ui, format!("Parece un equipo {}.", b.label()));
                         if widgets::small(ui, None, &format!("Usar {}", b.label())).clicked() {
@@ -492,17 +553,12 @@ impl App {
                         }
                     });
                 }
-                if !info.serial.is_empty() {
-                    ui.add_space(6.0);
-                    ui.checkbox(&mut host.p2p, "Conectar por P2P (sin abrir puertos)")
-                        .on_hover_text(format!("Usa el número de serie {} y las credenciales de arriba, a través de la nube de Dahua. Se puede activar o desactivar cuando quieras.", info.serial));
-                }
             } else {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                     icons::paint(ui.painter(), Icon::Info, ir.center(), 14.0, c::TEXT2);
-                    widgets::muted(ui, "Al guardar se detectan los canales, la información del equipo y su número de serie en segundo plano; con él se podrá activar la conexión P2P más adelante.");
+                    widgets::muted(ui, "Al guardar se detectan los canales y la información del equipo en segundo plano.");
                 });
             }
             ui.add_space(8.0);
@@ -529,19 +585,13 @@ impl App {
             save = true;
         }
         if save {
-            host.name = host.name.trim().to_string();
-            host.host = host.host.trim().to_string();
-            host.port = if form.port_text.trim().is_empty() { host.brand.default_port().to_string() } else { form.port_text.trim().to_string() };
-            host.info = form.info.clone().filter(|i| !i.is_empty());
-            self.save_host_and_discover(host);
+            self.save_host_and_discover(form_host(&host, &form.port_text, &form.serial, form.info.as_ref()));
         } else if !cancel {
-            let mut probe_h = host.clone();
-            probe_h.host = probe_h.host.trim().to_string();
-            probe_h.port = if form.port_text.trim().is_empty() { probe_h.brand.default_port().to_string() } else { form.port_text.trim().to_string() };
+            let probe_h = probe.then(|| form_host(&host, &form.port_text, &form.serial, form.info.as_ref()));
             form.host = Some(host);
             self.form = Some(form);
-            if probe {
-                self.probe_host(probe_h);
+            if let Some(h) = probe_h {
+                self.probe_host(h);
             }
         }
     }
@@ -863,6 +913,26 @@ mod tests {
         let fields = host_fields(&h);
         assert!(fields.contains(&("N.º de serie", "ABC123".into())));
         assert!(fields.iter().all(|(l, v)| *l != "Modelo" && !v.contains("secreta")));
+    }
+
+    #[test]
+    fn a_host_can_be_added_by_serial_alone() {
+        assert_eq!(validate_p2p("NVR", &normalize_serial(" ab01234-paj00000 ")), [None, None, None]);
+        assert!(validate_p2p("NVR", "ABC")[1].is_some());
+        assert!(validate_p2p("NVR", "AB01234PAJ0/..00")[1].is_some());
+
+        let mut typed = Host::new(" Finca ", Brand::Onvif, "", "");
+        typed.p2p = true;
+        typed.username = "admin".into();
+        typed.password = "p".into();
+        // La información de otro equipo no se arrastra.
+        let stale = crate::deviceinfo::DeviceInfo { serial: "ZZ99999PAJ99999".into(), model: "otro".into(), ..Default::default() };
+        let h = form_host(&typed, "", "ab01234paj00000", Some(&stale));
+        assert_eq!((h.name.as_str(), h.brand), ("Finca", Brand::Dahua));
+        assert_eq!(h.via_serial(), Some("AB01234PAJ00000"));
+        assert!(h.info.as_ref().unwrap().model.is_empty());
+        assert_eq!(h.address(), "P2P · AB01234PAJ00000");
+        assert!(h.rtsp_url(&Channel::new("c", 1), Quality::Sub).starts_with("dahuap2p://admin:p@AB01234PAJ00000/cam/"));
     }
 
     #[test]

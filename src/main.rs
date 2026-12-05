@@ -22,6 +22,7 @@ mod snapshots;
 mod store;
 mod stream;
 mod theme;
+mod update;
 mod viewer;
 mod widgets;
 
@@ -31,8 +32,8 @@ use eframe::egui;
 fn print_info(filter: Option<&str>) {
     let store = store::Store::load(log::EventLog::default());
     for h in store.hosts.iter().filter(|h| filter.map(|f| h.host == f).unwrap_or(true)) {
-        let info = deviceinfo::fetch(h);
-        println!("{} ({}:{}, {})\n{}", h.name, h.host, h.port, h.brand.label(), serde_json::to_string_pretty(&info).unwrap_or_default());
+        let info = deviceinfo::fetch(h, &log::EventLog::default());
+        println!("{} ({}, {})\n{}", h.name, h.address(), h.brand.label(), serde_json::to_string_pretty(&info).unwrap_or_default());
     }
 }
 
@@ -53,8 +54,27 @@ fn print_recordings(channel: u32, date: Option<&str>) {
     }
 }
 
+/// `iris --update`: busca e instala la última versión sin abrir la GUI.
+fn run_update() {
+    let result = update::newer().and_then(|v| match v {
+        Some(v) => update::install(&v).map(|()| format!("Actualizado: {} → {v}", update::VERSION)),
+        None => Ok(format!("Ya está al día ({})", update::VERSION)),
+    });
+    match result {
+        Ok(m) => println!("{m}"),
+        Err(e) => {
+            eprintln!("No se pudo actualizar: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|a| a == "--update").unwrap_or(false) {
+        run_update();
+        return Ok(());
+    }
     if args.get(1).map(|a| a == "--info").unwrap_or(false) {
         print_info(args.get(2).map(|s| s.as_str()));
         return Ok(());

@@ -51,11 +51,11 @@ fn http_base(h: &Host) -> String {
 }
 
 fn tunnel_serial(h: &Host) -> Option<&str> {
-    h.p2p.then(|| h.known_serial()).flatten()
+    h.via_serial()
 }
 
 /// `host:puerto` de la API web, abriendo el túnel si hace falta.
-fn web_authority(h: &Host, log: &EventLog) -> Result<String, String> {
+pub fn web_authority(h: &Host, log: &EventLog) -> Result<String, String> {
     if tunnel_serial(h).is_none() {
         return Ok(format!("{}:{}", h.host, http_port(h)));
     }

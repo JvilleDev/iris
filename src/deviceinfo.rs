@@ -2,6 +2,7 @@
 //! Fuentes (en paralelo, la primera que dé el dato gana): ONVIF, API propia del fabricante
 //! (Dahua CGI, Hikvision ISAPI) y tabla ARP + OUI para la MAC y el fabricante.
 
+use crate::log::EventLog;
 use crate::model::{Brand, Host};
 use crate::{discovery, onvif, rtsp};
 use serde::{Deserialize, Serialize};
@@ -210,7 +211,12 @@ pub fn parse_kv(text: &str) -> std::collections::HashMap<String, String> {
 }
 
 fn dahua_info(h: &Host) -> Option<DeviceInfo> {
-    let base = format!("http://{}:{}/cgi-bin/magicBox.cgi?action=", h.host, http_port(h));
+    dahua_info_at(h, &format!("{}:{}", h.host, http_port(h)), Duration::from_secs(5))
+}
+
+fn dahua_info_at(h: &Host, authority: &str, patience: Duration) -> Option<DeviceInfo> {
+    let base = format!("http://{authority}/cgi-bin/magicBox.cgi?action=");
+    let http_get = |url: &str, user: &str, pass: &str| http_get_within(url, user, pass, patience);
     let sys = parse_kv(&http_get(&format!("{base}getSystemInfo"), &h.username, &h.password)?);
     let mut info = DeviceInfo { manufacturer: "Dahua".into(), model: sys.get("deviceType").cloned().unwrap_or_default(), serial: sys.get("serialNumber").cloned().unwrap_or_default(), ..Default::default() };
     if info.model.is_empty() && info.serial.is_empty() {
@@ -337,7 +343,26 @@ fn fingerprint(h: &Host) -> Option<DeviceInfo> {
 }
 
 /// Consulta todas las fuentes en paralelo y las fusiona (ONVIF > fabricante > ARP > huella de red).
-pub fn fetch(h: &Host) -> DeviceInfo {
+/// Por P2P solo hay la API web de Dahua, a través del túnel. Si falla, devuelve el motivo en
+/// `notes` y nada más; si responde, `sources` lleva «P2P».
+fn fetch_over_p2p(h: &Host, serial: &str, log: &EventLog) -> DeviceInfo {
+    let mut info = DeviceInfo::default();
+    let found = crate::recordings::web_authority(h, log).and_then(|addr| dahua_info_at(h, &addr, Duration::from_secs(15)).ok_or_else(|| "el equipo no respondió a la consulta: revisa usuario y contraseña".to_string()));
+    match found {
+        Ok(i) => {
+            info.fill_from(i, "P2P");
+            // El serie con el que se llegó es el bueno para volver a conectar.
+            info.serial = serial.to_string();
+        }
+        Err(e) => info.notes.push(format!("P2P: {e}")),
+    }
+    info
+}
+
+pub fn fetch(h: &Host, log: &EventLog) -> DeviceInfo {
+    if let Some(serial) = h.via_serial() {
+        return fetch_over_p2p(h, serial, log);
+    }
     let finger = std::thread::scope(|s| {
         let f = s.spawn(|| fingerprint(h));
         let rest = fetch_authenticated(h);

@@ -40,6 +40,10 @@ pub struct HostForm {
     /// Información obtenida antes de guardar y si hay una consulta en curso.
     pub info: Option<crate::deviceinfo::DeviceInfo>,
     pub probing: bool,
+    /// Número de serie escrito, para conectar por P2P.
+    pub serial: String,
+    /// Por qué falló la última prueba de conexión.
+    pub probe_error: Option<String>,
 }
 
 pub struct DiscoveryUi {
@@ -133,6 +137,9 @@ pub struct App {
     pub discovery: Option<DiscoveryUi>,
     pub bg_tx: mpsc::Sender<Bg>,
     bg_rx: mpsc::Receiver<Bg>,
+    update_rx: mpsc::Receiver<crate::update::Update>,
+    /// Versión nueva ya instalada, o pendiente de instalar a mano.
+    update: Option<crate::update::Update>,
     pub scanning_hosts: HashSet<Uuid>,
     pub info_hosts: HashSet<Uuid>,
     pub search: String,
@@ -156,8 +163,12 @@ impl App {
         let store = Store::load(log.clone());
         let (bg_tx, bg_rx) = mpsc::channel();
         theme::install(&cc.egui_ctx);
-        log.info("Iris iniciado");
+        log.info(format!("Iris {} iniciado", crate::update::VERSION));
+        let wake = cc.egui_ctx.clone();
+        let update_rx = crate::update::start(move || wake.request_repaint());
         Self {
+            update_rx,
+            update: None,
             ctx: cc.egui_ctx.clone(),
             log,
             store,
@@ -341,6 +352,20 @@ impl App {
     }
 
     fn poll_background(&mut self) {
+        while let Ok(update) = self.update_rx.try_recv() {
+            use crate::update::Update;
+            match &update {
+                Update::Ready(v) => {
+                    self.log.info(format!("Versión {v} instalada; entra al reiniciar"));
+                    self.toast(ToastKind::Success, format!("Iris {v} instalada · reinicia para usarla"), false);
+                }
+                Update::Manual(v, e) => {
+                    self.log.info(format!("Hay una versión nueva ({v}) y no se pudo instalar sola: {e}"));
+                    self.toast(ToastKind::Info, format!("Hay una versión nueva: Iris {v}"), true);
+                }
+            }
+            self.update = Some(update);
+        }
         while let Ok(m) = self.bg_rx.try_recv() {
             match m {
                 Bg::Recordings(query, result) => self.recordings_found(query, result),
@@ -373,6 +398,8 @@ impl App {
                 Bg::Probe(host_id, mut info) => {
                     if let Some(f) = self.form.as_mut().filter(|f| f.host.as_ref().map(|h| h.id) == Some(host_id)) {
                         f.probing = false;
+                        // Una prueba P2P fallida solo trae el motivo.
+                        f.probe_error = info.is_empty().then(|| info.notes.first().cloned()).flatten();
                         // No perder lo ya sabido (p. ej. el serial de P2P) si esta consulta no
                         // lo redetecta: pasa si el equipo ya no está en esta red.
                         if let Some(old) = f.info.take() {
@@ -430,7 +457,7 @@ impl App {
         self.scanning_hosts.insert(id);
         self.info_hosts.insert(id);
         let (tx, log, ctx) = (self.bg_tx.clone(), self.log.clone(), self.ctx.clone());
-        let (tx2, ctx2, host2) = (tx.clone(), ctx.clone(), host.clone());
+        let (tx2, ctx2, host2, log2) = (tx.clone(), ctx.clone(), host.clone(), log.clone());
         std::thread::spawn(move || {
             let chans = discovery::discover_channels(&host, &log);
             let _ = tx.send(Bg::Channels(id, chans));
@@ -438,7 +465,7 @@ impl App {
         });
         // La información del dispositivo (ONVIF, API del fabricante, ARP) va en paralelo.
         std::thread::spawn(move || {
-            let info = crate::deviceinfo::fetch(&host2);
+            let info = crate::deviceinfo::fetch(&host2, &log2);
             let _ = tx2.send(Bg::Info(id, info));
             ctx2.request_repaint();
         });
@@ -463,7 +490,7 @@ impl App {
             host.password = pass.clone();
             let (tx, ctx, ip) = (self.bg_tx.clone(), self.ctx.clone(), dev.ip.clone());
             std::thread::spawn(move || {
-                let info = crate::deviceinfo::fetch(&host);
+                let info = crate::deviceinfo::fetch(&host, &crate::log::EventLog::default());
                 let _ = tx.send(Bg::DiscInfo(ip, info));
                 ctx.request_repaint();
             });
@@ -477,7 +504,8 @@ impl App {
         let info = host.info.clone();
         let probe_now = from_discovery;
         let probe_host = host.clone();
-        self.form = Some(HostForm { existing, from_discovery, host: Some(host), port_text, info, ..Default::default() });
+        let serial = host.known_serial().unwrap_or_default().to_string();
+        self.form = Some(HostForm { existing, from_discovery, host: Some(host), port_text, info, serial, ..Default::default() });
         // Desde el descubrimiento ya se conoce la IP: se consulta sin esperar a que el usuario pulse nada.
         if probe_now {
             self.probe_host(probe_host);
@@ -488,10 +516,11 @@ impl App {
     pub fn probe_host(&mut self, host: Host) {
         if let Some(f) = self.form.as_mut() {
             f.probing = true;
+            f.probe_error = None;
         }
-        let (tx, ctx) = (self.bg_tx.clone(), self.ctx.clone());
+        let (tx, ctx, log) = (self.bg_tx.clone(), self.ctx.clone(), self.log.clone());
         std::thread::spawn(move || {
-            let info = crate::deviceinfo::fetch(&host);
+            let info = crate::deviceinfo::fetch(&host, &log);
             let _ = tx.send(Bg::Probe(host.id, info));
             ctx.request_repaint();
         });
@@ -601,6 +630,11 @@ impl eframe::App for App {
                     }
                 }
                 "form" => self.open_host_form(None, false),
+                "form-p2p" => {
+                    let mut host = Host::new("", Brand::Dahua, "", Brand::Dahua.default_port());
+                    host.p2p = true;
+                    self.open_host_form(Some(host), false);
+                }
                 "events" => self.events.open = true,
                 "discovery-demo" => {
                     // Datos de ejemplo (sin escanear la red) para revisar el diseño de la ventana.
@@ -750,9 +784,31 @@ impl App {
                     ui.add_space(6.0);
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                     crate::icons::paint(ui.painter(), Icon::Broadcast, ir.center(), 16.0, col);
+                    ui.add_space(16.0);
+                    self.update_button(ui);
                 });
             });
         });
+    }
+
+    fn update_button(&mut self, ui: &mut egui::Ui) {
+        use crate::update::Update;
+        match &self.update {
+            Some(Update::Ready(v)) => {
+                if widgets::button(ui, widgets::Kind::Primary, None, "Reiniciar para actualizar", 28.0).on_hover_text(format!("Iris {v} ya está instalada")).clicked() {
+                    match crate::update::relaunch() {
+                        Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => self.toast(ToastKind::Error, format!("No se pudo reiniciar: {e}"), false),
+                    }
+                }
+            }
+            Some(Update::Manual(v, e)) => {
+                if widgets::secondary(ui, None, &format!("Descargar {v}")).on_hover_text(e).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{}/latest", crate::update::RELEASES)));
+                }
+            }
+            None => {}
+        }
     }
 
     fn tab_button(&self, ui: &mut egui::Ui, label: &str, icon: Icon, active: bool, compact: bool) -> egui::Response {

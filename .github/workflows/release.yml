@@ -21,6 +21,8 @@ jobs:
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
+          # Solo lo publicado desde un tag se actualiza solo.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then echo "IRIS_VERSION=$v" >> "$GITHUB_ENV"; fi
       - run: cargo build --release --locked
       - name: Instalador y .exe portable
         shell: pwsh
@@ -48,7 +50,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: .dmg y .pkg
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}" IRIS_VERSION="${GITHUB_REF_NAME#v}"; fi
           ./packaging/macos/package.sh
       - uses: actions/upload-artifact@v4
         with:

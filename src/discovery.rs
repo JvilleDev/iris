@@ -50,7 +50,7 @@ fn spawn_probe(d: &Discovered, tx: mpsc::Sender<Msg>, ctx: eframe::egui::Context
     let host = Host::new(d.name.clone(), d.brand, d.ip.clone(), d.port.clone());
     let ip = d.ip.clone();
     std::thread::spawn(move || {
-        let info = crate::deviceinfo::fetch(&host);
+        let info = crate::deviceinfo::fetch(&host, &EventLog::default());
         let _ = tx.send(Msg::Info(ip, info));
         ctx.request_repaint();
     });
@@ -252,9 +252,9 @@ pub fn vendor_from_mac(mac: &str) -> (Brand, &'static str) {
 // ---------- Canales de un host ----------
 
 /// Títulos de canal Dahua vía CGI (`configManager.cgi?action=getConfig&name=ChannelTitle`).
-fn dahua_titles(h: &Host) -> Option<Vec<Channel>> {
-    let url = format!("http://{}/cgi-bin/configManager.cgi?action=getConfig&name=ChannelTitle", h.host);
-    let text = crate::deviceinfo::http_get(&url, &h.username, &h.password)?;
+fn dahua_titles(h: &Host, authority: &str, patience: Duration) -> Option<Vec<Channel>> {
+    let url = format!("http://{authority}/cgi-bin/configManager.cgi?action=getConfig&name=ChannelTitle");
+    let text = crate::deviceinfo::http_get_within(&url, &h.username, &h.password, patience)?;
     let chans = parse_dahua_titles(&text);
     (!chans.is_empty()).then_some(chans)
 }
@@ -276,11 +276,11 @@ pub fn parse_dahua_titles(text: &str) -> Vec<Channel> {
 
 /// Detecta los canales del host: títulos Dahua, o sondeo RTSP 1..=16 en paralelo.
 pub fn discover_channels(h: &Host, log: &EventLog) -> Vec<Channel> {
-    log.info(format!("Iniciando autodescubrimiento de canales para {} ({})…", h.name, h.host));
-    // El sondeo de canales es por LAN directa aunque el host tenga P2P activado: abrir
-    // un túnel por cada uno de los 16 canales en paralelo sería lento y lo saturaría.
-    let h = &Host { p2p: false, ..h.clone() };
-    let mut found = if h.brand == Brand::Dahua { dahua_titles(h).unwrap_or_default() } else { vec![] };
+    log.info(format!("Iniciando autodescubrimiento de canales para {} ({})…", h.name, h.address()));
+    if h.via_serial().is_some() {
+        return discover_over_p2p(h, log);
+    }
+    let mut found = if h.brand == Brand::Dahua { dahua_titles(h, &h.host, Duration::from_secs(5)).unwrap_or_default() } else { vec![] };
 
     if found.is_empty() {
         let max = if h.brand.supports_channel_scan() { 16 } else { 1 };
@@ -310,6 +310,25 @@ pub fn discover_channels(h: &Host, log: &EventLog) -> Vec<Channel> {
         log.info(format!("Se autodescubrieron {} canales en {}.", found.len(), h.name));
     }
     found
+}
+
+/// Canales por el túnel: una sola consulta de títulos (sondear 16 por RTSP lo saturaría). Si
+/// falla, se conservan los que hubiera; en un alta nueva se crean 16.
+fn discover_over_p2p(h: &Host, log: &EventLog) -> Vec<Channel> {
+    let titles = crate::recordings::web_authority(h, log).and_then(|addr| dahua_titles(h, &addr, Duration::from_secs(15)).ok_or_else(|| "el equipo no entregó la lista (revisa usuario y contraseña)".to_string()));
+    match titles {
+        Ok(found) => {
+            log.info(format!("Se autodescubrieron {} canales en {}.", found.len(), h.name));
+            found
+        }
+        Err(e) => {
+            log.error(format!("{}: sin canales por P2P: {e}", h.name));
+            if !h.channels.is_empty() {
+                return h.channels.clone();
+            }
+            (1..=16).map(|c| Channel::new(format!("Canal {c}"), c)).collect()
+        }
+    }
 }
 
 pub fn sort_by_ip(v: &mut [Discovered]) {

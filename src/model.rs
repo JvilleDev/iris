@@ -111,6 +111,24 @@ impl Host {
     pub fn known_serial(&self) -> Option<&str> {
         self.info.as_ref().map(|i| i.serial.as_str()).filter(|s| !s.is_empty())
     }
+
+    /// Serie por el que se conecta, si el host va por P2P.
+    pub fn via_serial(&self) -> Option<&str> {
+        self.p2p.then(|| self.known_serial()).flatten()
+    }
+
+    /// Por dónde se llega al equipo, para mostrarlo. Un host dado de alta por serie no tiene IP.
+    pub fn address(&self) -> String {
+        match self.via_serial() {
+            Some(serial) => format!("P2P · {serial}"),
+            None => host_port(self),
+        }
+    }
+}
+
+/// Número de serie tal como lo espera la nube: sin espacios ni guiones y en mayúsculas.
+pub fn normalize_serial(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>().to_ascii_uppercase()
 }
 
 /// Codifica como userinfo URL (RFC 3986): todo salvo no reservados.
@@ -154,7 +172,7 @@ pub fn build_rtsp_url(h: &Host, channel: u32, q: Quality, path: &str) -> String 
             if path.starts_with('/') { path.to_string() } else { format!("/{}", if path.is_empty() { "live" } else { path }) }
         }
     };
-    match h.p2p.then(|| h.known_serial()).flatten() {
+    match h.via_serial() {
         Some(serial) => format!("dahuap2p://{c}{}{device_path}", pct(serial)),
         None => format!("rtsp://{c}{}{device_path}", host_port(h)),
     }
