@@ -163,10 +163,11 @@ fn info_block(ui: &mut egui::Ui, info: Option<&crate::deviceinfo::DeviceInfo>, l
 /// Qué pidió el usuario sobre la ficha de un canal.
 enum TileAction {
     Open,
+    Rename,
     Remove,
 }
 
-/// Ficha de canal: estado, nombre y número; al pasar el cursor, «Quitar canal».
+/// Ficha de canal: estado, nombre y número; al pasar el cursor, «Renombrar» y «Quitar canal».
 fn channel_tile(ui: &mut egui::Ui, ch: &Channel, size: Vec2, state: State) -> Option<TileAction> {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -178,11 +179,11 @@ fn channel_tile(ui: &mut egui::Ui, ch: &Channel, size: Vec2, state: State) -> Op
     p.rect(rect, r::MD, anim::mix(c::PANEL, c::OVERLAY, h), Stroke::new(1.0, anim::mix(c::B_SUBTLE, c::B_STRONG, h)), egui::StrokeKind::Inside);
     let y = rect.center().y;
     widgets::paint_state(ui, Pos2::new(rect.min.x + 16.0, y), state, false);
-    // El número deja sitio a la `x` al pasar el cursor.
+    // El número deja sitio al lápiz y la `x` al pasar el cursor.
     let number = format!("CH {:02}", ch.channel_number);
     let nw = widgets::text_width(ui, &number, &theme::font_mono_small());
-    p.text(Pos2::new(rect.max.x - 12.0 - 24.0 * h, y), Align2::RIGHT_CENTER, number, theme::font_mono_small(), c::TEXT2);
-    let name = truncated(&p, &ch.name, theme::font_body(), c::TEXT, size.x - nw - 50.0 - 24.0 * h);
+    p.text(Pos2::new(rect.max.x - 12.0 - 48.0 * h, y), Align2::RIGHT_CENTER, number, theme::font_mono_small(), c::TEXT2);
+    let name = truncated(&p, &ch.name, theme::font_body(), c::TEXT, size.x - nw - 50.0 - 48.0 * h);
     p.galley(Pos2::new(rect.min.x + 30.0, y - name.size().y / 2.0), name, c::TEXT);
     widgets::focus_ring(ui, &resp, r::MD);
 
@@ -190,12 +191,21 @@ fn channel_tile(ui: &mut egui::Ui, ch: &Channel, size: Vec2, state: State) -> Op
     let xr = Rect::from_center_size(Pos2::new(rect.max.x - 18.0, y), Vec2::splat(22.0));
     let mut over_x = false;
     if hovered {
+        let er = xr.translate(Vec2::new(-24.0, 0.0));
+        let eresp = ui.interact(er, idn(("rename", ch.id)), Sense::click());
+        let over_e = eresp.hovered();
+        icons::paint(&p, Icon::Pen, er.center(), 12.0, if over_e { c::TEXT } else { c::TEXT2.gamma_multiply(h) });
+        if eresp.on_hover_text("Renombrar canal").clicked() {
+            action = Some(TileAction::Rename);
+        }
         let xresp = ui.interact(xr, idn(("rm", ch.id)), Sense::click());
         over_x = xresp.hovered();
         icons::paint(&p, Icon::Close, xr.center(), 12.0, if over_x { c::ERROR } else { c::TEXT2.gamma_multiply(h) });
         if xresp.on_hover_text("Quitar canal").clicked() {
             action = Some(TileAction::Remove);
         }
+        // Sobre un botón no hay mano genérica, aviso de la ficha ni doble clic.
+        over_x |= over_e;
     }
     if hovered && !over_x {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -258,6 +268,7 @@ impl App {
         let mut rescan: Option<Host> = None;
         let mut remove_ch: Option<(Uuid, Uuid)> = None;
         let mut open_ch: Option<Uuid> = None;
+        let mut rename_ch: Option<(Uuid, Uuid, String)> = None;
         let mut mosaic: Option<Vec<Uuid>> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for host in &hosts {
@@ -357,6 +368,7 @@ impl App {
                                 for (i, ch) in chunk.iter().enumerate() {
                                     match channel_tile(ui, ch, Vec2::new(w, 40.0), states[row * cols + i]) {
                                         Some(TileAction::Open) => open_ch = Some(ch.id),
+                                        Some(TileAction::Rename) => rename_ch = Some((host.id, ch.id, ch.name.clone())),
                                         Some(TileAction::Remove) => remove_ch = Some((host.id, ch.id)),
                                         None => {}
                                     }
@@ -377,6 +389,9 @@ impl App {
         }
         if let Some(h) = rescan {
             self.save_host_and_discover(h);
+        }
+        if rename_ch.is_some() {
+            self.renaming = rename_ch;
         }
         if let Some((h, ch)) = remove_ch {
             self.store.remove_channel(h, ch);
@@ -697,6 +712,40 @@ impl App {
             self.toast(ToastKind::Info, format!("{} borrado", host.name), false);
         } else if cancel {
             self.confirm_delete = None;
+        }
+    }
+
+    pub fn rename_modal(&mut self, ctx: &egui::Context) {
+        let Some((host_id, ch_id, mut name)) = self.renaming.take() else { return };
+        let mut save = false;
+        let mut cancel = false;
+        let modal = Self::modal(ctx, "rename-channel").show(ctx, |ui| {
+            ui.set_width(352.0);
+            ui.label(RichText::new("Renombrar canal").font(theme::font_title()).color(c::TEXT));
+            ui.add_space(8.0);
+            let input = widgets::text_input(ui, &mut name, "Vacío: nombre del equipo", None, false, 32.0, false, false);
+            // Es el único campo: tiene el foco mientras el diálogo esté abierto.
+            if !ui.memory(|m| m.focused().is_some()) {
+                input.request_focus();
+            }
+            ui.add_space(4.0);
+            widgets::muted(ui, "El nombre se guarda solo en Iris. Si lo dejas vacío, pulsa ↻ para recuperar el del equipo.");
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::button(ui, widgets::Kind::Primary, None, "Guardar", 32.0).clicked() {
+                    save = true;
+                }
+                if widgets::button(ui, widgets::Kind::Ghost, None, "Cancelar", 32.0).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        cancel |= modal.should_close();
+        save |= !cancel && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        if save {
+            self.store.rename_channel(host_id, ch_id, &name);
+        } else if !cancel {
+            self.renaming = Some((host_id, ch_id, name));
         }
     }
 

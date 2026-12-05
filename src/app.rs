@@ -137,6 +137,8 @@ pub struct App {
     pub toasts: Vec<Toast>,
     pub form: Option<HostForm>,
     pub confirm_delete: Option<Uuid>,
+    /// Canal que se está renombrando: (host, canal, texto escrito).
+    pub renaming: Option<(Uuid, Uuid, String)>,
     /// Host cuya ventana de información está abierta.
     pub info_view: Option<Uuid>,
     pub discovery: Option<DiscoveryUi>,
@@ -190,6 +192,7 @@ impl App {
             toasts: vec![],
             form: None,
             confirm_delete: None,
+            renaming: None,
             info_view: None,
             discovery: None,
             bg_tx,
@@ -624,7 +627,7 @@ impl App {
             self.start_discovery();
         }
         // Teclas simples: solo si ningún campo de texto tiene el foco y no hay modal.
-        if ctx.egui_wants_keyboard_input() || self.form.is_some() || self.confirm_delete.is_some() || self.info_view.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.form.is_some() || self.confirm_delete.is_some() || self.renaming.is_some() || self.info_view.is_some() {
             return;
         }
         if consume(ctx, Modifiers::NONE, Key::Questionmark) || consume(ctx, Modifiers::SHIFT, Key::Slash) {
@@ -986,6 +989,7 @@ impl App {
         self.events_window(ctx);
         self.form_modal(ctx);
         self.delete_modal(ctx);
+        self.rename_modal(ctx);
         self.info_modal(ctx);
         self.discovery_window(ctx);
         self.shortcuts_window(ctx);

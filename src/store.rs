@@ -237,6 +237,16 @@ impl Store {
         self.save();
     }
 
+    /// Pone nombre a un canal (solo en Iris, no en el equipo). Vacío: vuelve al
+    /// genérico y la próxima detección recupera el del equipo.
+    pub fn rename_channel(&mut self, host_id: Uuid, ch: Uuid, name: &str) {
+        let Some(c) = self.hosts.iter_mut().find(|h| h.id == host_id).and_then(|h| h.channels.iter_mut().find(|c| c.id == ch)) else { return };
+        let name = name.trim();
+        c.renamed = !name.is_empty();
+        c.name = if c.renamed { name.to_string() } else { format!("Canal {}", c.channel_number) };
+        self.save();
+    }
+
     /// Alterna todos los canales del host entre sub y main.
     pub fn toggle_quality(&mut self, host_id: Uuid) {
         if let Some(h) = self.hosts.iter_mut().find(|h| h.id == host_id) {
@@ -272,6 +282,10 @@ impl Store {
                 if let Some(o) = old.iter().find(|o| o.channel_number == c.channel_number) {
                     c.id = o.id;
                     c.stream = o.stream;
+                    if o.renamed {
+                        c.name = o.name.clone();
+                        c.renamed = true;
+                    }
                 }
                 c
             })

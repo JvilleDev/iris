@@ -58,11 +58,14 @@ pub struct Channel {
     pub stream: Quality,
     #[serde(default)]
     pub path: String,
+    /// Nombre puesto a mano: volver a detectar canales no lo pisa.
+    #[serde(default)]
+    pub renamed: bool,
 }
 
 impl Channel {
     pub fn new(name: impl Into<String>, number: u32) -> Self {
-        Self { id: Uuid::new_v4(), name: name.into(), channel_number: number, stream: Quality::Sub, path: String::new() }
+        Self { id: Uuid::new_v4(), name: name.into(), channel_number: number, stream: Quality::Sub, path: String::new(), renamed: false }
     }
 }
 
