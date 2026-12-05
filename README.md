@@ -1,60 +1,112 @@
-# Iris (Rust)
+<div align="center">
 
-VMS ligero para cámaras IP / NVR (RTSP, ONVIF): rejilla en vivo, pantalla completa con zoom,
-descubrimiento de red y detección de personas. Multiplataforma: macOS y Windows.
+<img src="assets/logo/icon-512.png" width="112" alt="Logo de Iris">
 
-Los NVR Dahua (y derivados) sin puerto accesible desde fuera de su red se pueden ver por P2P,
-localizándolos por su número de serie a través de la nube de Dahua en vez de por IP: en el
-formulario del host, tras consultar su información una vez (lo que detecta y guarda el serie),
-aparece la opción «Conectar por P2P». Se activa o desactiva cuando se quiera; usa siempre las
-credenciales ya guardadas. Detalle del protocolo (sin documentación oficial, reconstruido por
-ingeniería inversa) en [`src/p2p.rs`](src/p2p.rs).
+# Iris
 
-En «Grabaciones» (NVR Dahua) se puede marcar un tramo de hasta 1 h y guardarlo en MP4 en
-`Películas/Iris` (`Videos` en Windows). Con P2P activado, la búsqueda, la reproducción y
-los clips van por el túnel.
+**VMS ligero y nativo para cámaras IP y NVR. Rejilla en vivo, grabaciones y P2P, escrito en Rust.**
 
-Cada flujo a la vista es un proceso ffmpeg (hasta 18 contando los de otras páginas que aún no
-vencen). Se cierran con la app; si esta cae de golpe, en macOS los huérfanos se barren al
-volver a abrirla.
+[![CI](https://github.com/JvilleDev/iris/actions/workflows/ci.yml/badge.svg)](https://github.com/JvilleDev/iris/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/JvilleDev/iris?label=versi%C3%B3n)](https://github.com/JvilleDev/iris/releases/latest)
+![Plataformas](https://img.shields.io/badge/plataformas-Windows%20%7C%20macOS-4cc2ff)
+![Rust](https://img.shields.io/badge/Rust-egui-orange?logo=rust)
 
-## Descargar
-En [Releases](https://github.com/JvilleDev/iris/releases):
+### [⬇ Descargar para Windows](https://github.com/JvilleDev/iris/releases/latest/download/Iris-windows-x64-setup.exe) &nbsp;·&nbsp; [⬇ Descargar para macOS](https://github.com/JvilleDev/iris/releases/latest/download/Iris-macos-universal.dmg)
 
-- Windows: `…-windows-x64-setup.exe` (instalador) o `…-portable.exe`.
-- macOS 14+ (Apple Silicon e Intel): `.dmg` o `.pkg`.
+<img src="docs/en-vivo.png" alt="Rejilla en vivo de Iris con cuatro canales">
 
-Los paquetes no llevan firma de desarrollador. En macOS, la primera vez: Ajustes del Sistema →
-Privacidad y seguridad → «Abrir igualmente». En Windows, SmartScreen: «Más información» →
-«Ejecutar de todas formas». ffmpeg no va incluido (ver Requisitos).
+<sub>Capturas con señales de prueba generadas por ffmpeg y equipos de ejemplo.</sub>
 
-## Publicar un release
+</div>
+
+## ✨ Qué hace
+
+| | |
+|---|---|
+| 🎥 **En vivo** | Rejillas 2×2, 3×3, 4×4 y 1+5 con páginas, pantalla completa con zoom y desplazamiento. |
+| 🔎 **Descubrimiento** | Encuentra equipos en la red con ONVIF (WS-Discovery) y escaneo de puertos RTSP. |
+| 🌐 **P2P Dahua** | Conecta con NVR fuera de tu red por número de serie, sin abrir puertos. |
+| ⏪ **Grabaciones** | Busca en NVR Dahua, reproduce y guarda tramos de hasta 1 h en MP4. |
+| 🧍 **Detección de personas** | Con Vision, en la vista HD (solo macOS). |
+| 🪶 **Nativo** | Sin Electron ni navegador: un binario en Rust + egui. |
+
+Compatible con **Dahua, Hikvision, Reolink, ONVIF** y cualquier URL **RTSP** genérica.
+
+<div align="center">
+<img src="docs/descubrimiento.png" width="85%" alt="Ventana de descubrimiento de red">
+</div>
+
+## 📦 Instalación
+
+| Sistema | Instalador | Alternativa |
+|---|---|---|
+| Windows 10/11 x64 | [Iris-windows-x64-setup.exe](https://github.com/JvilleDev/iris/releases/latest/download/Iris-windows-x64-setup.exe) | [.exe portable](https://github.com/JvilleDev/iris/releases/latest/download/Iris-windows-x64-portable.exe) |
+| macOS 14+ (Apple Silicon e Intel) | [Iris-macos-universal.dmg](https://github.com/JvilleDev/iris/releases/latest/download/Iris-macos-universal.dmg) | [.pkg](https://github.com/JvilleDev/iris/releases/latest/download/Iris-macos-universal.pkg) |
+
+**Iris necesita ffmpeg** para decodificar el video (no va incluido):
+
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+winget install ffmpeg     # Windows (o copia ffmpeg.exe junto a iris.exe)
+brew install ffmpeg       # macOS
 ```
-GitHub Actions compila y publica los paquetes. La versión sale del tag.
 
-## Requisitos
-- Rust estable (solo para compilar).
-- **ffmpeg** (decodifica H.264/H.265). Se busca junto al ejecutable, en rutas habituales y en el `PATH`.
-  - macOS: `brew install ffmpeg`
-  - Windows: `winget install ffmpeg`, o copia `ffmpeg.exe` junto a `iris.exe`.
+> [!NOTE]
+> Los paquetes no llevan firma de desarrollador. La primera vez:
+> **Windows** → SmartScreen: «Más información» → «Ejecutar de todas formas».
+> **macOS** → Ajustes del Sistema → Privacidad y seguridad → «Abrir igualmente».
 
-## Ejecutar
+## 🚀 Primeros pasos
+
+1. Abre **Dispositivos** y escanea la red, o añade el equipo a mano (IP, usuario y contraseña).
+2. Arrastra sus canales a la rejilla de **En vivo**.
+3. Doble clic en una celda para verla a pantalla completa.
+
+Los NVR Dahua (y derivados) sin puerto accesible se pueden ver por **P2P**: tras consultar la
+información del equipo una vez (detecta y guarda el serie), activa «Conectar por P2P» en su
+formulario. El protocolo no tiene documentación oficial; está reconstruido por ingeniería inversa
+en [`src/p2p.rs`](src/p2p.rs).
+
+## 🛠 Desarrollo
+
+Requiere Rust estable y ffmpeg.
+
 ```sh
 cargo run --release
 ```
-- Desarrollo (macOS): `./watch.sh` recompila y reinicia la app al guardar, con los logs en la terminal y en `target/watch.log`.
-- macOS: `./bundle.sh` genera `target/Iris.app` (firma ad-hoc); `./packaging/macos/package.sh`, el `.dmg` y el `.pkg`.
-- Windows: `cargo build --release` → `target\release\iris.exe`.
 
-## Datos
-`hosts.json` y `layout.json` en `~/Library/Application Support/Iris` (macOS) o
-`%APPDATA%\Iris` (Windows). `IRIS_DATA=<dir>` lo sobrescribe. Las carpetas creadas con el nombre
-anterior, MacStreamer, se renombran solas la primera vez.
+| Tarea | Comando |
+|---|---|
+| Recompilar y reiniciar al guardar (macOS) | `./watch.sh` |
+| Pruebas | `cargo test` |
+| `.app` para macOS | `./bundle.sh` |
+| `.dmg` y `.pkg` universales | `./packaging/macos/package.sh` |
+| `.exe` en Windows | `cargo build --release` |
 
-## Diferencias por plataforma
+### Publicar un release
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+GitHub Actions compila en Windows y macOS y publica los paquetes. La versión sale del tag.
+
+## 📁 Datos
+
+`hosts.json` y `layout.json` viven en `%APPDATA%\Iris` (Windows) o
+`~/Library/Application Support/Iris` (macOS); `IRIS_DATA=<dir>` cambia la ubicación.
+Las carpetas creadas con el nombre anterior, MacStreamer, se renombran solas.
+Los clips se guardan en `Videos/Iris` (`Películas/Iris` en macOS).
+
+## ⚙️ Diferencias por plataforma
+
 | | macOS | Windows |
 |---|---|---|
 | Decodificación HD | VideoToolbox | `-hwaccel auto` (D3D11VA/DXVA si hay) |
-| Detección de personas | Vision | no disponible aún (la vista HD sale sin cajas) |
+| Detección de personas | Vision | aún no disponible |
+
+Cada flujo a la vista es un proceso ffmpeg (hasta 18 contando los de otras páginas que aún no
+vencen). Se cierran con la app; si esta cae de golpe, en macOS los huérfanos se barren al volver
+a abrirla.
+
+> Las carpetas `Sources/`, `Iris.xcodeproj` y `Services/` son la versión anterior en Swift; la app
+> actual está en [`src/`](src).
