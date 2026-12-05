@@ -101,18 +101,22 @@ pub fn http_get(url: &str, user: &str, pass: &str) -> Option<String> {
 }
 
 pub fn http_get_within(url: &str, user: &str, pass: &str, timeout: Duration) -> Option<String> {
+    http_answer(url, user, pass, timeout).filter(|(status, _)| *status == 200).map(|(_, body)| body)
+}
+
+/// Como `http_get_within`, pero con el código que sea; `None` solo si no hubo respuesta.
+pub fn http_answer(url: &str, user: &str, pass: &str, timeout: Duration) -> Option<(u16, String)> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).build().into();
     let mut resp = agent.get(url).call().ok()?;
     if resp.status().as_u16() == 401 && !user.is_empty() {
-        let www = resp.headers().get("www-authenticate")?.to_str().ok()?.to_string();
+        let www = resp.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).map(str::to_string);
         let path = url.splitn(4, '/').nth(3).map(|p| format!("/{p}")).unwrap_or_else(|| "/".into());
-        let auth = rtsp::auth_header(&www, user, pass, "GET", &path)?;
-        resp = agent.get(url).header("Authorization", &auth).call().ok()?;
+        if let Some(auth) = www.and_then(|w| rtsp::auth_header(&w, user, pass, "GET", &path)) {
+            resp = agent.get(url).header("Authorization", &auth).call().ok()?;
+        }
     }
-    if resp.status().as_u16() != 200 {
-        return None;
-    }
-    resp.body_mut().read_to_string().ok()
+    let status = resp.status().as_u16();
+    Some((status, resp.body_mut().read_to_string().unwrap_or_default()))
 }
 
 /// Normaliza una MAC a `aa:bb:cc:dd:ee:ff` (acepta `-`, `:` o sin separadores). Vacío si no es válida.

@@ -251,12 +251,27 @@ pub fn vendor_from_mac(mac: &str) -> (Brand, &'static str) {
 
 // ---------- Canales de un host ----------
 
+/// Lo que contestó un equipo al preguntarle por sus canales.
+enum Found {
+    Listed(Vec<Channel>),
+    /// Hubo conexión, pero no dio ninguno.
+    NoList,
+    Rejected,
+    Unreachable(String),
+}
+
 /// Títulos de canal Dahua vía CGI (`configManager.cgi?action=getConfig&name=ChannelTitle`).
-fn dahua_titles(h: &Host, authority: &str, patience: Duration) -> Option<Vec<Channel>> {
+fn dahua_titles(h: &Host, authority: &str, patience: Duration) -> Found {
     let url = format!("http://{authority}/cgi-bin/configManager.cgi?action=getConfig&name=ChannelTitle");
-    let text = crate::deviceinfo::http_get_within(&url, &h.username, &h.password, patience)?;
-    let chans = parse_dahua_titles(&text);
-    (!chans.is_empty()).then_some(chans)
+    match crate::deviceinfo::http_answer(&url, &h.username, &h.password, patience) {
+        None => Found::Unreachable("el equipo no responde".into()),
+        Some((401 | 403, _)) => Found::Rejected,
+        Some((200, text)) => {
+            let channels = parse_dahua_titles(&text);
+            if channels.is_empty() { Found::NoList } else { Found::Listed(channels) }
+        }
+        Some(_) => Found::NoList,
+    }
 }
 
 pub fn parse_dahua_titles(text: &str) -> Vec<Channel> {
@@ -274,61 +289,77 @@ pub fn parse_dahua_titles(text: &str) -> Vec<Channel> {
     out
 }
 
-/// Detecta los canales del host: títulos Dahua, o sondeo RTSP 1..=16 en paralelo.
-pub fn discover_channels(h: &Host, log: &EventLog) -> Vec<Channel> {
+/// Detecta los canales del host. `None` si no se pudo conectar: no se crea ni se toca nada. Si
+/// hay conexión pero el equipo no da ninguno, queda uno solo (puede ser una cámara suelta), o los
+/// que ya tuviera.
+pub fn discover_channels(h: &Host, log: &EventLog) -> Option<Vec<Channel>> {
     log.info(format!("Iniciando autodescubrimiento de canales para {} ({})…", h.name, h.address()));
-    if h.via_serial().is_some() {
-        return discover_over_p2p(h, log);
-    }
-    let mut found = if h.brand == Brand::Dahua { dahua_titles(h, &h.host, Duration::from_secs(5)).unwrap_or_default() } else { vec![] };
-
-    if found.is_empty() {
-        let max = if h.brand.supports_channel_scan() { 16 } else { 1 };
-        let results: Vec<Option<u32>> = std::thread::scope(|s| {
-            let handles: Vec<_> = (1..=max)
-                .map(|c| {
-                    s.spawn(move || {
-                        let mut url = build_rtsp_url(h, c, Quality::Sub, "");
-                        if url.starts_with("onvif://") {
-                            url = onvif::resolve_rtsp(&url).ok()?;
-                        }
-                        rtsp::probe(&url).then_some(c)
-                    })
-                })
-                .collect();
-            handles.into_iter().map(|j| j.join().ok().flatten()).collect()
-        });
-        found = results.into_iter().flatten().map(|c| Channel::new(format!("Canal {c}"), c)).collect();
-    }
-    found.sort_by_key(|c| c.channel_number);
-    if found.is_empty() {
-        // Un NVR puede tener hasta 16 canales; una cámara suelta o un dispositivo ONVIF/RTSP genérico, uno.
-        let n = if h.brand.supports_channel_scan() { 16 } else { 1 };
-        log.warn(format!("No se obtuvieron canales en {}. Se {} {n} por defecto.", h.name, if n == 1 { "crea" } else { "crean" }));
-        found = (1..=n).map(|c| Channel::new(format!("Canal {c}"), c)).collect();
+    let found = if h.via_serial().is_some() {
+        // Por el túnel, una sola consulta: sondear 16 canales por RTSP lo saturaría.
+        match crate::recordings::web_authority(h, log) {
+            Ok(addr) => dahua_titles(h, &addr, Duration::from_secs(15)),
+            Err(e) => Found::Unreachable(e),
+        }
     } else {
-        log.info(format!("Se autodescubrieron {} canales en {}.", found.len(), h.name));
-    }
-    found
+        find_on_lan(h)
+    };
+    let reason = match found {
+        Found::Listed(channels) => {
+            log.info(format!("Se autodescubrieron {} canales en {}.", channels.len(), h.name));
+            return Some(channels);
+        }
+        Found::NoList if h.channels.is_empty() => {
+            log.info(format!("{} no informa sus canales: se crea uno.", h.name));
+            return Some(vec![Channel::new("Canal 1", 1)]);
+        }
+        Found::NoList => return Some(h.channels.clone()),
+        Found::Rejected => "usuario o contraseña rechazados".to_string(),
+        Found::Unreachable(e) => e,
+    };
+    log.error(format!("Sin conexión con {}: {reason}. No se crearon canales.", h.name));
+    None
 }
 
-/// Canales por el túnel: una sola consulta de títulos (sondear 16 por RTSP lo saturaría). Si
-/// falla, se conservan los que hubiera; en un alta nueva se crean 16.
-fn discover_over_p2p(h: &Host, log: &EventLog) -> Vec<Channel> {
-    let titles = crate::recordings::web_authority(h, log).and_then(|addr| dahua_titles(h, &addr, Duration::from_secs(15)).ok_or_else(|| "el equipo no entregó la lista (revisa usuario y contraseña)".to_string()));
-    match titles {
-        Ok(found) => {
-            log.info(format!("Se autodescubrieron {} canales en {}.", found.len(), h.name));
-            found
-        }
-        Err(e) => {
-            log.error(format!("{}: sin canales por P2P: {e}", h.name));
-            if !h.channels.is_empty() {
-                return h.channels.clone();
-            }
-            (1..=16).map(|c| Channel::new(format!("Canal {c}"), c)).collect()
-        }
+/// Títulos Dahua o, si no los hay, sondeo RTSP 1..=16 en paralelo.
+fn find_on_lan(h: &Host) -> Found {
+    let titles = (h.brand == Brand::Dahua).then(|| dahua_titles(h, &h.host, Duration::from_secs(5)));
+    let web_answered = match titles {
+        Some(Found::Listed(channels)) => return Found::Listed(channels),
+        // Insistir con una clave rechazada acaba bloqueando la cuenta en el grabador.
+        Some(Found::Rejected) => return Found::Rejected,
+        Some(Found::NoList) => true,
+        _ => false,
+    };
+    let max = if h.brand.supports_channel_scan() { 16 } else { 1 };
+    let results: Vec<(u32, Option<u16>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (1..=max).map(|c| s.spawn(move || (c, channel_status(h, c)))).collect();
+        handles.into_iter().filter_map(|j| j.join().ok()).collect()
+    });
+    let channels: Vec<Channel> = results.iter().filter(|(_, s)| *s == Some(200)).map(|(c, _)| Channel::new(format!("Canal {c}"), *c)).collect();
+    if !channels.is_empty() {
+        Found::Listed(channels)
+    } else if results.iter().any(|(_, s)| matches!(s, Some(401 | 403))) {
+        Found::Rejected
+    } else if web_answered || results.iter().any(|(_, s)| s.is_some()) {
+        Found::NoList
+    } else {
+        Found::Unreachable("el equipo no responde".into())
     }
+}
+
+/// Código RTSP con el que contesta un canal; `None` si no hay conexión.
+fn channel_status(h: &Host, channel: u32) -> Option<u16> {
+    let mut url = build_rtsp_url(h, channel, Quality::Sub, "");
+    if url.starts_with("onvif://") {
+        url = match onvif::resolve_rtsp(&url) {
+            Ok(u) => u,
+            Err(e) if e.contains("rechazadas") => return Some(401),
+            // Contestó, pero sin video que ofrecer.
+            Err(e) if e.contains("perfiles") || e.contains("GetStreamUri") => return Some(404),
+            Err(_) => return None,
+        };
+    }
+    rtsp::status(&url)
 }
 
 pub fn sort_by_ip(v: &mut [Discovered]) {
@@ -339,6 +370,39 @@ pub fn sort_by_ip(v: &mut [Discovered]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un equipo de mentira que contesta a todo con la misma línea de estado.
+    fn answering(status_line: &'static str) -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let _ = s.read(&mut [0u8; 2048]);
+                let _ = s.write_all(format!("{status_line}\r\nCSeq: 1\r\n\r\n").as_bytes());
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn channels_depend_on_whether_the_device_was_reached() {
+        let at = |port: u16| Host::new("x", Brand::Generic, "127.0.0.1", port.to_string());
+        let found = |h: &Host| discover_channels(h, &EventLog::default()).map(|c| c.len());
+        // Un puerto que se acaba de cerrar: nadie contesta.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(found(&at(closed)), None);
+        assert_eq!(found(&at(answering("RTSP/1.0 401 Unauthorized"))), None);
+        assert_eq!(found(&at(answering("RTSP/1.0 404 Not Found"))), Some(1));
+        assert_eq!(found(&at(answering("RTSP/1.0 200 OK"))), Some(1));
+        // Un NVR que contesta sin ningún canal tampoco recibe 16.
+        let mut nvr = at(answering("RTSP/1.0 404 Not Found"));
+        nvr.brand = Brand::Hikvision;
+        assert_eq!(found(&nvr), Some(1));
+        // Al volver a detectar sin lista, se conservan los que tenía.
+        nvr.channels = vec![Channel::new("a", 1), Channel::new("b", 2)];
+        assert_eq!(found(&nvr), Some(2));
+    }
 
     #[test]
     fn parses_probe_match() {

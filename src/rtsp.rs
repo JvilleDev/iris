@@ -132,11 +132,17 @@ fn describe(p: &ParsedUrl, auth: Option<&str>, timeout: Duration) -> std::io::Re
 }
 
 /// `true` si la URL RTSP responde 200 a DESCRIBE (con autenticación si hace falta).
+#[cfg(test)]
 pub fn probe(url: &str) -> bool {
-    let Some(p) = parse_url(url) else { return false };
+    status(url) == Some(200)
+}
+
+/// Código con el que el equipo contesta a DESCRIBE (ya autenticado si lo pide); `None` si no
+/// hay conexión o lo que contesta no es RTSP.
+pub fn status(url: &str) -> Option<u16> {
+    let p = parse_url(url)?;
     let t = Duration::from_secs(4);
-    match describe(&p, None, t) {
-        Ok((200, _)) => true,
+    let answered = match describe(&p, None, t) {
         Ok((401, text)) => {
             let www = text
                 .lines()
@@ -146,12 +152,14 @@ pub fn probe(url: &str) -> bool {
                 .or_else(|| {
                     text.lines().find(|l| l.to_ascii_lowercase().starts_with("www-authenticate:")).map(|l| l[17..].trim().to_string())
                 });
-            let Some(www) = www else { return false };
-            let Some(h) = auth_header(&www, &p.user, &p.pass, "DESCRIBE", &p.without_creds()) else { return false };
-            matches!(describe(&p, Some(&h), t), Ok((200, _)))
+            match www.and_then(|w| auth_header(&w, &p.user, &p.pass, "DESCRIBE", &p.without_creds())) {
+                Some(h) => describe(&p, Some(&h), t),
+                None => Ok((401, text)),
+            }
         }
-        _ => false,
-    }
+        other => other,
+    };
+    answered.ok().map(|(code, _)| code).filter(|code| *code != 0)
 }
 
 #[cfg(test)]

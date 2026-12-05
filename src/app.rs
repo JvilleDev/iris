@@ -60,7 +60,8 @@ pub struct DiscoveryUi {
 pub enum Bg {
     /// Tramos grabados de la búsqueda número `.0`.
     Recordings(u64, Result<Vec<crate::recordings::Segment>, String>),
-    Channels(Uuid, Vec<Channel>),
+    /// `None`: no hubo conexión.
+    Channels(Uuid, Option<Vec<Channel>>),
     Info(Uuid, crate::deviceinfo::DeviceInfo),
     /// Resultado de «Obtener información» en el formulario (antes de guardar).
     Probe(Uuid, crate::deviceinfo::DeviceInfo),
@@ -371,10 +372,12 @@ impl App {
                 Bg::Recordings(query, result) => self.recordings_found(query, result),
                 Bg::Channels(host_id, channels) => {
                     self.scanning_hosts.remove(&host_id);
+                    // Sin conexión no se toca nada; el motivo ya salió como error en los eventos.
+                    let Some(channels) = channels else { continue };
                     let n = channels.len();
                     let name = self.store.hosts.iter().find(|h| h.id == host_id).map(|h| h.name.clone()).unwrap_or_default();
                     self.store.set_channels(host_id, channels);
-                    self.toast(ToastKind::Success, format!("{name} añadido · {n} canales detectados"), false);
+                    self.toast(ToastKind::Success, format!("{name} añadido · {n} {}", if n == 1 { "canal" } else { "canales" }), false);
                 }
                 Bg::Info(host_id, info) => {
                     self.info_hosts.remove(&host_id);
