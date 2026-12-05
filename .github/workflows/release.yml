@@ -29,9 +29,9 @@ jobs:
           $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress }
           $root = (Get-Location).Path
-          & $nsis "-DVERSION=$env:VERSION" "-DEXE=$root\target\release\iris.exe" "-DICON=$root\assets\logo\icon.ico" "-DOUT=$root\dist\Iris-$env:VERSION-windows-x64-setup.exe" packaging\windows\iris.nsi
+          & $nsis "-DVERSION=$env:VERSION" "-DEXE=$root\target\release\iris.exe" "-DICON=$root\assets\logo\icon.ico" "-DOUT=$root\dist\Iris-windows-x64-setup.exe" packaging\windows\iris.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item target\release\iris.exe "dist\Iris-$env:VERSION-windows-x64-portable.exe"
+          Copy-Item target\release\iris.exe "dist\Iris-windows-x64-portable.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows

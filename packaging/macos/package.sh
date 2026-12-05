@@ -11,7 +11,8 @@ mkdir -p target/universal dist
 lipo -create -output target/universal/iris target/aarch64-apple-darwin/release/iris target/x86_64-apple-darwin/release/iris
 BIN=target/universal/iris ./bundle.sh
 
-NAME="Iris-$VERSION-macos-universal"
+# Sin versión en el nombre: así el enlace releases/latest/download/… no cambia.
+NAME="Iris-macos-universal"
 STAGE=target/dmg
 rm -rf "$STAGE" && mkdir -p "$STAGE"
 cp -R target/Iris.app "$STAGE/"
