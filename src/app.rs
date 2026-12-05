@@ -456,6 +456,11 @@ impl App {
         while let Ok(update) = self.update_rx.try_recv() {
             use crate::update::Update;
             match &update {
+                Update::Downloading(v, _) => {
+                    if !matches!(self.update, Some(Update::Downloading(..))) {
+                        self.log.info(format!("Descargando Iris {v}…"));
+                    }
+                }
                 Update::Ready(v) => {
                     self.log.info(format!("Versión {v} instalada; entra al reiniciar"));
                     self.toast(ToastKind::Success, format!("Iris {v} instalada · reinicia para usarla"), false);
@@ -931,6 +936,19 @@ impl App {
     fn update_button(&mut self, ui: &mut egui::Ui) {
         use crate::update::Update;
         match &self.update {
+            Some(Update::Downloading(v, percent)) => {
+                let text = match percent {
+                    Some(100) => format!("Instalando {v}…"),
+                    Some(p) => format!("Descargando {v} · {p} %"),
+                    None => format!("Descargando {v}…"),
+                };
+                // La barra va de derecha a izquierda: el texto se añade antes que la rueda.
+                let label = ui.label(RichText::new(text).font(theme::font_small()).color(c::TEXT2));
+                ui.add_space(6.0);
+                let (spinner, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                widgets::paint_spinner(ui, spinner.center(), 14.0, c::ACCENT);
+                label.on_hover_text("Actualización de Iris en curso; puedes seguir usando la app");
+            }
             Some(Update::Ready(v)) => {
                 if widgets::button(ui, widgets::Kind::Primary, None, "Reiniciar para actualizar", 28.0).on_hover_text(format!("Iris {v} ya está instalada")).clicked() {
                     match crate::update::relaunch() {

@@ -1,4 +1,4 @@
-//! Actualización automática desde los releases de GitHub: al abrir (y cada 6 h) mira si hay una
+//! Actualización automática desde los releases de GitHub: al abrir (y cada 15 min) mira si hay una
 //! versión nueva, la descarga, comprueba su SHA-256, reemplaza la app y borra lo descargado. La
 //! versión nueva entra al reiniciar. Usa `curl`, que traen macOS y Windows 10+, para no meter TLS
 //! en el binario.
@@ -8,18 +8,23 @@
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const RELEASES: &str = "https://github.com/JvilleDev/iris/releases";
 pub const VERSION: &str = match option_env!("IRIS_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };
-const EVERY: Duration = Duration::from_secs(6 * 3600);
+/// Cada cuánto se consulta si hay versión nueva.
+const EVERY: Duration = Duration::from_secs(15 * 60);
+/// Cada cuánto se reintenta una que no se pudo instalar: son ~15 MB por descarga.
+const RETRY: Duration = Duration::from_secs(6 * 3600);
 
 pub enum Update {
+    /// Descargando la versión, con el tanto por ciento si se sabe el tamaño; al 100 se instala.
+    Downloading(String, Option<u8>),
     /// Ya instalada; falta reiniciar.
     Ready(String),
     /// Hay versión nueva pero no se pudo instalar sola: (versión, motivo).
@@ -55,14 +60,23 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Receiver<Update> {
     }
     let spawned = std::thread::Builder::new().name("update".into()).spawn(move || {
         cleanup();
-        let mut reported = String::new();
+        // La última versión que no se pudo instalar y cuándo se intentó.
+        let mut failed: Option<(String, Instant)> = None;
         loop {
             // Sin red o sin release nuevo no se molesta a nadie: se vuelve a mirar luego.
-            if let Ok(Some(version)) = newer() {
-                let result = install(&version);
+            if let Some(version) = newer().ok().flatten().filter(|v| worth_trying(failed.as_ref(), v)) {
+                // Los reintentos de una versión que ya falló van callados.
+                let retry = failed.as_ref().is_some_and(|f| f.0 == version);
+                let result = install(&version, |percent| {
+                    if !retry && tx.send(Update::Downloading(version.clone(), percent)).is_ok() {
+                        wake();
+                    }
+                });
                 let done = result.is_ok();
-                if done || reported != version {
-                    reported = version.clone();
+                if !done {
+                    failed = Some((version.clone(), Instant::now()));
+                }
+                if done || !retry {
                     let update = match result {
                         Ok(()) => Update::Ready(version),
                         Err(e) => Update::Manual(version, e),
@@ -81,6 +95,11 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Receiver<Update> {
     });
     drop(spawned);
     rx
+}
+
+/// Una versión que no se pudo instalar no se vuelve a descargar en cada consulta.
+fn worth_trying(failed: Option<&(String, Instant)>, version: &str) -> bool {
+    failed.is_none_or(|(v, at)| v != version || at.elapsed() >= RETRY)
 }
 
 /// Abre la versión recién instalada; quien llama debe cerrar esta.
@@ -104,14 +123,18 @@ pub fn newer() -> Result<Option<String>, String> {
     Ok(is_newer(&tag, VERSION).then(|| tag.trim_start_matches('v').to_string()))
 }
 
-/// Descarga la versión, la instala en el sitio de esta y borra lo descargado.
-pub fn install(version: &str) -> Result<(), String> {
+/// Descarga la versión, la instala en el sitio de esta y borra lo descargado. `progress` recibe el
+/// avance de la descarga cada vez que cambia.
+pub fn install(version: &str, progress: impl FnMut(Option<u8>)) -> Result<(), String> {
     let t = target()?;
     let asset = if cfg!(windows) { "Iris-windows-x64-portable.exe" } else { "Iris-macos-universal.dmg" };
     let download = if cfg!(windows) { t.new.clone() } else { std::env::temp_dir().join(format!("iris-update-{}.dmg", std::process::id())) };
     let base = format!("{RELEASES}/download/v{version}");
     let result = (|| {
-        run(curl().arg("-o").arg(&download).arg(format!("{base}/{asset}")))?;
+        let url = format!("{base}/{asset}");
+        // Sin tamaño no hay porcentaje, pero la descarga sigue igual.
+        let total = run(curl().arg("--head").arg(&url)).ok().and_then(|headers| content_length(&headers));
+        run_watching(curl().arg("-o").arg(&download).arg(&url), &download, total, progress)?;
         let sums = run(curl().arg(format!("{base}/SHA256SUMS.txt")))?;
         let bytes = std::fs::read(&download).map_err(|e| e.to_string())?;
         if !checksum_matches(&sums, asset, &bytes) {
@@ -199,6 +222,48 @@ fn hidden(#[allow(unused_mut)] mut c: Command) -> Command {
     c
 }
 
+/// Como [`run`] para una descarga a `file`: mientras dura, informa de cuánto lleva.
+fn run_watching(command: &mut Command, file: &Path, total: Option<u64>, mut progress: impl FnMut(Option<u8>)) -> Result<(), String> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let failed = |e: std::io::Error| format!("{name}: {e}");
+    // Un resto de un intento anterior contaría como avance.
+    let _ = std::fs::remove_file(file);
+    let mut last = None;
+    // Con `--silent` curl solo escribe el motivo si falla: las tuberías no se llenan.
+    let mut child = command.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(failed)?;
+    loop {
+        let done = child.try_wait().map_err(failed)?.is_some();
+        let now = percent(std::fs::metadata(file).map_or(0, |m| m.len()), total);
+        if last != Some(now) {
+            last = Some(now);
+            progress(now);
+        }
+        if done {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let out = child.wait_with_output().map_err(failed)?;
+    if !out.status.success() {
+        return Err(format!("{name}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
+fn percent(have: u64, total: Option<u64>) -> Option<u8> {
+    total.filter(|t| *t > 0).map(|t| (have.saturating_mul(100) / t).min(100) as u8)
+}
+
+/// Tamaño de la última respuesta: las redirecciones anteriores traen `content-length: 0`.
+fn content_length(headers: &str) -> Option<u64> {
+    headers
+        .lines()
+        .filter_map(|l| l.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("content-length")))
+        .last()
+        .and_then(|(_, value)| value.trim().parse().ok())
+        .filter(|n| *n > 0)
+}
+
 fn run(command: &mut Command) -> Result<String, String> {
     let name = command.get_program().to_string_lossy().into_owned();
     let out = command.output().map_err(|e| format!("{name}: {e}"))?;
@@ -256,6 +321,39 @@ mod tests {
         assert!(!is_newer("v0.1.0", "0.1.0"));
         assert!(!is_newer("v0.1.0", "0.2.0"));
         assert!(!is_newer("v0.3.0-beta", "0.1.0"));
+    }
+
+    #[test]
+    fn a_failed_version_waits_but_a_newer_one_does_not() {
+        let failed = ("0.3.0".to_string(), Instant::now());
+        assert!(worth_trying(None, "0.3.0"));
+        assert!(!worth_trying(Some(&failed), "0.3.0"));
+        assert!(worth_trying(Some(&failed), "0.3.1"));
+    }
+
+    #[test]
+    fn the_size_is_that_of_the_final_response() {
+        let h = "HTTP/2 302 \r\ncontent-length: 0\r\n\r\nHTTP/2 200 \r\nContent-Length: 2000\r\n\r\n";
+        assert_eq!(content_length(h), Some(2000));
+        assert_eq!(content_length("HTTP/2 302 \r\ncontent-length: 0\r\n"), None);
+        assert_eq!(percent(500, Some(2000)), Some(25));
+        assert_eq!(percent(3000, Some(2000)), Some(100));
+        assert_eq!(percent(500, None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_reports_its_progress_and_why_it_failed() {
+        let file = std::env::temp_dir().join(format!("iris-progress-{}", uuid::Uuid::new_v4()));
+        let mut seen = vec![];
+        let mut sh = Command::new("sh");
+        sh.args(["-c", "printf aaaaa > \"$0\"; sleep 0.6; printf aaaaa >> \"$0\""]).arg(&file);
+        run_watching(&mut sh, &file, Some(10), |p| seen.push(p)).unwrap();
+        assert!(seen.contains(&Some(50)), "{seen:?}");
+        assert_eq!(seen.last(), Some(&Some(100)));
+        let error = run_watching(Command::new("sh").args(["-c", "echo roto >&2; exit 1"]), &file, None, |_| {}).unwrap_err();
+        assert!(error.contains("roto"), "{error}");
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]

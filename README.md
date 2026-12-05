@@ -80,8 +80,9 @@ enseña qué va a añadir o actualizar y espera tu confirmación.
 
 ## 🔄 Actualizaciones
 
-Al abrir, y cada 6 h, Iris mira si hay un release nuevo. Si lo hay, lo descarga, comprueba su
-SHA-256, reemplaza la app, borra la descarga y muestra «Reiniciar para actualizar». Si no puede
+Al abrir, y cada 15 min, Iris mira si hay un release nuevo. Si lo hay, lo descarga (el avance se ve
+en la barra superior), comprueba su SHA-256, reemplaza la app, borra la descarga y muestra
+«Reiniciar para actualizar». Si no puede
 escribir donde está instalada, ofrece descargarla a mano. `IRIS_NO_UPDATE=1` lo desactiva; las
 compilaciones locales no se actualizan.
 

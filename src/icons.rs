@@ -36,6 +36,8 @@ pub enum Icon {
     Play,
     Pause,
     History,
+    /// Pantalla con «HD»: calidad del video.
+    Quality,
     /// Bandeja con flecha hacia fuera.
     Share,
     /// Bandeja con flecha hacia dentro.
@@ -209,6 +211,15 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, color: Color32) {
             } else {
                 line(&[(7.5, 10.5), (12.0, 15.0), (16.5, 10.5)]);
             }
+        }
+        Icon::Quality => {
+            rect(2.0, 4.5, 20.0, 15.0, 2.5);
+            // H
+            line(&[(6.0, 9.0), (6.0, 15.0)]);
+            line(&[(10.0, 9.0), (10.0, 15.0)]);
+            line(&[(6.0, 12.0), (10.0, 12.0)]);
+            // D
+            line(&[(13.5, 9.0), (15.5, 9.0), (18.0, 11.0), (18.0, 13.0), (15.5, 15.0), (13.5, 15.0), (13.5, 9.0)]);
         }
         Icon::History => {
             circle(12.0, 12.0, 9.0);

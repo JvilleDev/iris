@@ -81,9 +81,19 @@ pub fn button(ui: &mut Ui, kind: Kind, icon: Option<Icon>, label: &str, height: 
     resp
 }
 
+const MENU_GAP: f32 = 2.0;
+
+/// Raya entre grupos de opciones de un menú, sin abrir un hueco.
+pub fn menu_separator(ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.y = MENU_GAP;
+    ui.add(egui::Separator::default().spacing(5.0));
+}
+
 /// Opción de un menú contextual: ocupa todo el ancho del menú, con el texto alineado a la
 /// izquierda y el hueco del icono reservado aunque no lo tenga.
 pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str) -> Response {
+    // Las filas de un menú van juntas; el espaciado general las separa demasiado.
+    ui.spacing_mut().item_spacing.y = MENU_GAP;
     let font = theme::font_strong();
     let width = 10.0 + 22.0 + text_width(ui, label, &font) + 16.0;
     // `at_least`, no `exact`: el menú justifica sus filas y así llegan hasta el borde.

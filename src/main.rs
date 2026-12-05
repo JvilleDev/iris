@@ -61,7 +61,12 @@ fn print_recordings(channel: u32, date: Option<&str>) {
 /// `iris --update`: busca e instala la última versión sin abrir la GUI.
 fn run_update() {
     let result = update::newer().and_then(|v| match v {
-        Some(v) => update::install(&v).map(|()| format!("Actualizado: {} → {v}", update::VERSION)),
+        Some(v) => update::install(&v, |p| {
+            if let Some(p) = p {
+                eprint!("\rDescargando {v}… {p} %{}", if p == 100 { "\n" } else { "" });
+            }
+        })
+        .map(|()| format!("Actualizado: {} → {v}", update::VERSION)),
         None => Ok(format!("Ya está al día ({})", update::VERSION)),
     });
     match result {

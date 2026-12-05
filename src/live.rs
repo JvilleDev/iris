@@ -576,7 +576,7 @@ impl App {
                         ui.close();
                     }
                     let to = if ch.quality == Quality::Main { "SD" } else { "HD" };
-                    if widgets::menu_item(ui, None, &format!("Calidad: cambiar a {to}")).clicked() {
+                    if widgets::menu_item(ui, Some(Icon::Quality), &format!("Calidad: cambiar a {to}")).clicked() {
                         toggle_q = Some(ch.id);
                         ui.close();
                     }
@@ -588,7 +588,7 @@ impl App {
                         ui.ctx().data_mut(|d| d.insert_temp(idn("recordings-req"), ch.id));
                         ui.close();
                     }
-                    ui.separator();
+                    widgets::menu_separator(ui);
                     if widgets::menu_item(ui, Some(Icon::Close), "Quitar de la rejilla").clicked() {
                         remove = Some(ch.id);
                         ui.close();
