@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Mode {
-    /// Miniatura de rejilla: sub-stream reducido.
+    /// Miniatura de rejilla: sub-stream reducido (también lo analiza el detector).
     Tile,
     /// Main-stream a resolución nativa (máx. 2560 px) + JPEG para detección: pantalla completa,
     /// y las celdas HD cuando son pocas, que así se amplían sin abrir otra conexión.
@@ -40,7 +40,7 @@ pub struct Frame {
     pub width: usize,
     pub height: usize,
     pub rgb: Vec<u8>,
-    /// JPEG original (en `Hd` y `Playback`, lo consume el detector).
+    /// JPEG original, lo consume el detector.
     pub jpeg: Option<Arc<Vec<u8>>>,
 }
 
@@ -96,6 +96,8 @@ struct Shared {
     status: Mutex<Option<Status>>,
     stop: AtomicBool,
     paused: AtomicBool,
+    /// Se dejó de intentar: por este canal no hay cámara.
+    no_camera: AtomicBool,
     child: Mutex<Option<Tracked>>,
 }
 
@@ -226,6 +228,11 @@ impl StreamWorker {
         self.shared.received.load(Ordering::Acquire) as f32 / PLAYBACK_FPS as f32 * self.speed as f32
     }
 
+    /// El equipo contestó dos veces sin video y nunca dio ninguno: el flujo ya no reintenta.
+    pub fn no_camera(&self) -> bool {
+        self.shared.no_camera.load(Ordering::Acquire)
+    }
+
     pub fn seq(&self) -> u64 {
         self.shared.seq.load(Ordering::Acquire)
     }
@@ -328,6 +335,8 @@ fn sleep_unless_stopped(s: &Shared, d: Duration) {
     }
 }
 
+const NO_VIDEO: &str = "El canal no envía video (¿sin cámara conectada?)";
+
 pub fn friendly_error(raw: &str) -> String {
     let m = raw.to_lowercase();
     if m.contains("401") || m.contains("unauthorized") {
@@ -338,6 +347,9 @@ pub fn friendly_error(raw: &str) -> String {
         "La cámara rechaza la conexión".into()
     } else if m.contains("timed out") || m.contains("timeout") {
         "La cámara tarda demasiado en responder".into()
+    } else if m.contains("invalid data found when processing input") {
+        // El equipo contesta, pero por ese canal no llega nada decodificable.
+        NO_VIDEO.into()
     } else if m.contains("no such file") || m.contains("not found") && m.contains("ffmpeg") {
         format!("ffmpeg no está instalado ({FFMPEG_INSTALL})")
     } else if raw.trim().is_empty() {
@@ -465,14 +477,15 @@ fn run(s: Arc<Shared>, label: String, url: String, mode: Mode, log: EventLog, ct
             if *got_frame && s.paused.load(Ordering::Acquire) {
                 return;
             }
-            let Some(frame) = decode(jpeg, mode) else { return };
+            let Some(frame) = decode(jpeg) else { return };
             *s.frame.lock().unwrap() = Some(Arc::new(frame));
             s.seq.fetch_add(1, Ordering::Release);
             if !*got_frame {
                 *got_frame = true;
                 last_err.clear();
                 if !connected {
-                    log.info(format!("{label}: conectado en {:.1} s", started.elapsed().as_secs_f32()));
+                    let size = s.frame.lock().unwrap().as_ref().map_or((0, 0), |f| (f.width, f.height));
+                    log.info(format!("{label}: conectado en {:.1} s ({}×{})", started.elapsed().as_secs_f32(), size.0, size.1));
                 }
                 set_status(&s, Status::Playing, &ctx);
             }
@@ -536,24 +549,38 @@ fn run(s: Arc<Shared>, label: String, url: String, mode: Mode, log: EventLog, ct
             sleep_unless_stopped(&s, Duration::from_secs(1));
             continue;
         }
-        report(&s, &log, &label, &mut last_err, friendly_error(&raw), &ctx);
+        let reason = friendly_error(&raw);
+        let no_video = reason == NO_VIDEO;
+        report(&s, &log, &label, &mut last_err, reason, &ctx);
         failures = if got_frame { 0 } else { failures + 1 };
+        // Una entrada sin cámara no va a dar video por insistir. A la segunda, para descartar
+        // un tropiezo; una que ya funcionó se sigue reintentando.
+        if no_video && !connected && failures >= 2 {
+            s.no_camera.store(true, Ordering::Release);
+            ctx.request_repaint();
+            return;
+        }
         sleep_unless_stopped(&s, retry_delay(failures));
     }
 }
 
 fn report(s: &Shared, log: &EventLog, label: &str, last: &mut String, msg: String, ctx: &eframe::egui::Context) {
     if *last != msg {
-        log.error(format!("{label}: {msg}"));
+        // Una entrada vacía no merece un aviso por cada una: quien cierra la celda lo resume.
+        if msg == NO_VIDEO {
+            log.warn(format!("{label}: {msg}"));
+        } else {
+            log.error(format!("{label}: {msg}"));
+        }
         *last = msg.clone();
     }
     set_status(s, Status::Failed(msg), ctx);
 }
 
-fn decode(jpeg: Vec<u8>, mode: Mode) -> Option<Frame> {
+fn decode(jpeg: Vec<u8>) -> Option<Frame> {
     let img = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).ok()?.into_rgb8();
     let (w, h) = (img.width() as usize, img.height() as usize);
-    Some(Frame { width: w, height: h, rgb: img.into_raw(), jpeg: (mode != Mode::Tile).then(|| Arc::new(jpeg)) })
+    Some(Frame { width: w, height: h, rgb: img.into_raw(), jpeg: Some(Arc::new(jpeg)) })
 }
 
 /// Extrae el primer JPEG completo (FFD8…FFD9) del buffer. ffmpeg escapa los 0xFF de los

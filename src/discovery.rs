@@ -292,8 +292,17 @@ pub fn parse_dahua_titles(text: &str) -> Vec<Channel> {
 /// Detecta los canales del host. `None` si no se pudo conectar: no se crea ni se toca nada. Si
 /// hay conexión pero el equipo no da ninguno, queda uno solo (puede ser una cámara suelta), o los
 /// que ya tuviera.
-pub fn discover_channels(h: &Host, log: &EventLog) -> Option<Vec<Channel>> {
+///
+/// Devuelve también la marca con la que hay que pedir el video: un equipo guardado como
+/// genérico que contesta como Dahua pasa a ser Dahua.
+pub fn discover_channels(h: &Host, log: &EventLog) -> Option<(Brand, Vec<Channel>)> {
     log.info(format!("Iniciando autodescubrimiento de canales para {} ({})…", h.name, h.address()));
+    if h.brand == Brand::Generic && h.via_serial().is_none() {
+        if let Found::Listed(channels) = dahua_titles(h, &h.host, Duration::from_secs(5)) {
+            log.info(format!("{} es un equipo Dahua: {} canales.", h.name, channels.len()));
+            return Some((Brand::Dahua, channels));
+        }
+    }
     let found = if h.via_serial().is_some() {
         // Por el túnel, una sola consulta: sondear 16 canales por RTSP lo saturaría.
         match crate::recordings::web_authority(h, log) {
@@ -306,13 +315,15 @@ pub fn discover_channels(h: &Host, log: &EventLog) -> Option<Vec<Channel>> {
     let reason = match found {
         Found::Listed(channels) => {
             log.info(format!("Se autodescubrieron {} canales en {}.", channels.len(), h.name));
-            return Some(channels);
+            // Por P2P solo hablan los Dahua.
+            let brand = if h.via_serial().is_some() { Brand::Dahua } else { h.brand };
+            return Some((brand, channels));
         }
         Found::NoList if h.channels.is_empty() => {
             log.info(format!("{} no informa sus canales: se crea uno.", h.name));
-            return Some(vec![Channel::new("Canal 1", 1)]);
+            return Some((h.brand, vec![Channel::new("Canal 1", 1)]));
         }
-        Found::NoList => return Some(h.channels.clone()),
+        Found::NoList => return Some((h.brand, h.channels.clone())),
         Found::Rejected => "usuario o contraseña rechazados".to_string(),
         Found::Unreachable(e) => e,
     };
@@ -388,7 +399,7 @@ mod tests {
     #[test]
     fn channels_depend_on_whether_the_device_was_reached() {
         let at = |port: u16| Host::new("x", Brand::Generic, "127.0.0.1", port.to_string());
-        let found = |h: &Host| discover_channels(h, &EventLog::default()).map(|c| c.len());
+        let found = |h: &Host| discover_channels(h, &EventLog::default()).map(|(_, c)| c.len());
         // Un puerto que se acaba de cerrar: nadie contesta.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         assert_eq!(found(&at(closed)), None);
@@ -402,6 +413,14 @@ mod tests {
         // Al volver a detectar sin lista, se conservan los que tenía.
         nvr.channels = vec![Channel::new("a", 1), Channel::new("b", 2)];
         assert_eq!(found(&nvr), Some(2));
+    }
+
+    #[test]
+    fn a_generic_host_that_answers_like_dahua_becomes_dahua() {
+        let port = answering("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ntable.ChannelTitle[0].Name=Patio\r\ntable.ChannelTitle[1].Name=Sala");
+        let h = Host::new("x", Brand::Generic, format!("127.0.0.1:{port}"), "554");
+        let (brand, channels) = discover_channels(&h, &EventLog::default()).unwrap();
+        assert_eq!((brand, channels.len()), (Brand::Dahua, 2));
     }
 
     #[test]

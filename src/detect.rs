@@ -1,9 +1,11 @@
 //! Detección de personas con el framework Vision de macOS (cuerpo completo + rostros),
-//! sobre los JPEG del stream HD. Coordenadas normalizadas 0..1 con origen arriba-izquierda.
+//! sobre los JPEG de los flujos (SD o HD). Coordenadas normalizadas 0..1 con origen arriba-izquierda.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -38,52 +40,69 @@ pub struct Detection {
 
 #[derive(Default)]
 struct Shared {
-    /// Último JPEG entregado que aún no se ha analizado.
-    next: Mutex<Option<Arc<Vec<u8>>>>,
-    detections: Mutex<Vec<Detection>>,
+    /// Por cámara, el último JPEG entregado que aún no se ha analizado y su proporción real.
+    next: Mutex<HashMap<Uuid, (Arc<Vec<u8>>, Option<f32>)>>,
+    detections: Mutex<HashMap<Uuid, Vec<Detection>>>,
     stop: AtomicBool,
 }
 
+/// Un solo hilo para todas las cámaras que se le den: con la rejilla llena cada una se
+/// refresca más despacio, pero Vision nunca ocupa más que ese hilo.
 pub struct PersonDetector {
     shared: Arc<Shared>,
-    last: Option<Arc<Vec<u8>>>,
+    last: HashMap<Uuid, Arc<Vec<u8>>>,
 }
 
 impl PersonDetector {
     pub fn spawn(ctx: eframe::egui::Context) -> Self {
         let shared = Arc::new(Shared::default());
         if !backend::AVAILABLE {
-            return Self { shared, last: None };
+            return Self { shared, last: HashMap::new() };
         }
         let s = shared.clone();
         std::thread::Builder::new()
             .name("vision".into())
             .spawn(move || {
-                let mut previous: Vec<Detection> = vec![];
                 while !s.stop.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(200));
-                    let Some(jpeg) = s.next.lock().unwrap().take() else { continue };
-                    let fresh = analyze(&jpeg);
-                    let merged = merge_with_previous(fresh, &previous);
-                    previous = merged.clone();
-                    *s.detections.lock().unwrap() = merged;
-                    ctx.request_repaint();
+                    // Una ronda: un frame de cada cámara que haya traído uno nuevo.
+                    let round = std::mem::take(&mut *s.next.lock().unwrap());
+                    for (id, (jpeg, aspect)) in round {
+                        if s.stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let wide = aspect.and_then(|a| widened(&jpeg, a));
+                        let fresh = analyze(wide.as_deref().unwrap_or(&jpeg));
+                        let mut all = s.detections.lock().unwrap();
+                        let merged = merge_with_previous(fresh, all.get(&id).map_or(&[], Vec::as_slice));
+                        all.insert(id, merged);
+                        drop(all);
+                        ctx.request_repaint();
+                    }
                 }
             })
             .expect("spawn vision thread");
-        Self { shared, last: None }
+        Self { shared, last: HashMap::new() }
     }
 
-    /// Deja un frame para analizar; el que estuviera esperando se descarta y repetirlo no hace nada.
-    pub fn submit(&mut self, jpeg: &Arc<Vec<u8>>) {
-        if !self.last.as_ref().is_some_and(|l| Arc::ptr_eq(l, jpeg)) {
-            self.last = Some(jpeg.clone());
-            *self.shared.next.lock().unwrap() = Some(jpeg.clone());
+    /// Deja un frame de la cámara `id` para analizar; el que estuviera esperando se descarta y
+    /// repetirlo no hace nada. `aspect`: proporción con la que se ve, si la imagen se estira.
+    pub fn submit(&mut self, id: Uuid, jpeg: &Arc<Vec<u8>>, aspect: Option<f32>) {
+        if !self.last.get(&id).is_some_and(|l| Arc::ptr_eq(l, jpeg)) {
+            self.last.insert(id, jpeg.clone());
+            self.shared.next.lock().unwrap().insert(id, (jpeg.clone(), aspect));
         }
     }
 
-    pub fn detections(&self) -> Vec<Detection> {
-        self.shared.detections.lock().unwrap().clone()
+    /// Olvida las cámaras que ya no están a la vista.
+    pub fn retain(&mut self, ids: &[Uuid]) {
+        self.last.retain(|id, _| ids.contains(id));
+        self.shared.next.lock().unwrap().retain(|id, _| ids.contains(id));
+        self.shared.detections.lock().unwrap().retain(|id, _| ids.contains(id));
+    }
+
+    pub fn detections(&self, id: Uuid) -> Vec<Detection> {
+        self.shared.detections.lock().unwrap().get(&id).cloned().unwrap_or_default()
     }
 }
 
@@ -91,6 +110,22 @@ impl Drop for PersonDetector {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
     }
+}
+
+/// Hay DVR que comprimen la imagen en horizontal (p. ej. 960×1080 para un 16:9) y con las
+/// personas así de estrechas Vision no las reconoce: se devuelven a `aspect` antes de analizar.
+/// `None` si el JPEG ya está cerca de esa proporción. Las cajas, normalizadas, no cambian.
+fn widened(jpeg: &[u8], aspect: f32) -> Option<Vec<u8>> {
+    let size = image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg).into_dimensions().ok()?;
+    if size.0 as f32 / size.1 as f32 >= aspect * 0.9 {
+        return None;
+    }
+    let img = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).ok()?.into_rgb8();
+    let w = (size.1 as f32 * aspect).min(1920.0);
+    let img = image::imageops::resize(&img, w as u32, (w / aspect) as u32, image::imageops::FilterType::Triangle);
+    let mut out = vec![];
+    image::codecs::jpeg::JpegEncoder::new(&mut out).encode_image(&img).ok()?;
+    Some(out)
 }
 
 /// Añade `rect` si su centro no cae dentro de una caja ya aceptada (evita duplicados anidados).
@@ -194,6 +229,19 @@ mod tests {
         let mut jpeg = vec![];
         image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&img).unwrap();
         assert!(analyze(&jpeg).is_empty());
+    }
+
+    #[test]
+    fn squeezed_frames_are_widened_before_analysing() {
+        let jpeg = |w, h| {
+            let mut out = vec![];
+            image::codecs::jpeg::JpegEncoder::new(&mut out).encode_image(&image::RgbImage::new(w, h)).unwrap();
+            out
+        };
+        let wide = widened(&jpeg(960, 1080), 16.0 / 9.0).unwrap();
+        let img = image::load_from_memory(&wide).unwrap();
+        assert_eq!((img.width(), img.height()), (1920, 1080));
+        assert!(widened(&jpeg(1280, 720), 16.0 / 9.0).is_none());
     }
 
     #[test]

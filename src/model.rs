@@ -161,7 +161,8 @@ pub fn build_rtsp_url(h: &Host, channel: u32, q: Quality, path: &str) -> String 
     let c = creds(h);
     // Camino del dispositivo (todo tras la autoridad); igual con conexión directa o P2P.
     let device_path = match h.brand {
-        Brand::Dahua => format!("/cam/realmonitor?channel={channel}&subtype={}&unicast=true&proto=Onvif", q.subtype()),
+        // Sin `proto=Onvif`: algunos DVR lo validan contra los usuarios ONVIF, aparte, y dan 401.
+        Brand::Dahua => format!("/cam/realmonitor?channel={channel}&subtype={}", q.subtype()),
         Brand::Hikvision => format!("/Streaming/Channels/10{channel}{}", if q == Quality::Main { "1" } else { "2" }),
         Brand::Reolink => format!("/h264Preview_{channel:02}_{}", if q == Quality::Main { "main" } else { "sub" }),
         Brand::Onvif => {
@@ -206,6 +207,11 @@ impl FitMode {
             Self::Cover => "Llenar",
             Self::Stretch => "Estirar",
         }
+    }
+    /// Proporción a la que devolver una imagen comprimida antes de buscar personas: al estirar,
+    /// la de las celdas.
+    pub fn analysis_aspect(self) -> Option<f32> {
+        (self == Self::Stretch).then_some(16.0 / 9.0)
     }
     pub fn next(self) -> Self {
         match self {
@@ -298,7 +304,7 @@ mod tests {
         h.password = "p@ss".into();
         let ch = Channel::new("c", 3);
         assert_eq!(h.rtsp_url(&ch, Quality::Sub),
-            "rtsp://admin:p%40ss@10.0.0.5:554/cam/realmonitor?channel=3&subtype=1&unicast=true&proto=Onvif");
+            "rtsp://admin:p%40ss@10.0.0.5:554/cam/realmonitor?channel=3&subtype=1");
         h.brand = Brand::Hikvision;
         assert_eq!(h.rtsp_url(&ch, Quality::Main), "rtsp://admin:p%40ss@10.0.0.5:554/Streaming/Channels/1031");
         h.brand = Brand::Reolink;
@@ -318,7 +324,7 @@ mod tests {
         h.info = Some(crate::deviceinfo::DeviceInfo { serial: "AB01234PAJ00000".into(), ..Default::default() });
         assert_eq!(
             h.rtsp_url(&ch, Quality::Sub),
-            "dahuap2p://admin:p%40ss@AB01234PAJ00000/cam/realmonitor?channel=1&subtype=1&unicast=true&proto=Onvif"
+            "dahuap2p://admin:p%40ss@AB01234PAJ00000/cam/realmonitor?channel=1&subtype=1"
         );
         // Se puede apagar en cualquier momento sin perder ni el serial ni las credenciales.
         h.p2p = false;

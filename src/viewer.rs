@@ -11,6 +11,7 @@ use crate::theme::{self, c, r};
 use crate::widgets::{self, idn};
 use eframe::egui::{self, Align2, Color32, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::time::Duration;
+use uuid::Uuid;
 
 /// La barra flotante se esconde este rato después del último movimiento del puntero.
 const IDLE: Duration = Duration::from_millis(2500);
@@ -43,9 +44,9 @@ pub struct Scene<'a> {
 
 impl Viewer {
     /// Entrega un frame al detector, que se crea con el primero que traiga JPEG.
-    pub fn feed(&mut self, frame: &Frame, ctx: &egui::Context) {
+    pub fn feed(&mut self, frame: &Frame, fit: FitMode, ctx: &egui::Context) {
         if let Some(jpeg) = &frame.jpeg {
-            self.detector.get_or_insert_with(|| PersonDetector::spawn(ctx.clone())).submit(jpeg);
+            self.detector.get_or_insert_with(|| PersonDetector::spawn(ctx.clone())).submit(Uuid::nil(), jpeg, fit.analysis_aspect());
         }
     }
 
@@ -60,7 +61,7 @@ impl Viewer {
     }
 
     fn detections(&self) -> Vec<Detection> {
-        self.detector.as_ref().filter(|_| self.show_detections).map(|d| d.detections()).unwrap_or_default()
+        self.detector.as_ref().filter(|_| self.show_detections).map(|d| d.detections(Uuid::nil())).unwrap_or_default()
     }
 
     /// `0`, `+`, `−` y `D`; con zoom, las flechas desplazan (y quien llama ya no las ve).
@@ -126,7 +127,7 @@ impl Viewer {
         // Cajas de detección (magenta, esquineros reforzados), en coordenadas de la imagen completa.
         let at = |x: f32, y: f32| Pos2::new(img.min.x + (x - uv.min.x) / uv.width() * img.width(), img.min.y + (y - uv.min.y) / uv.height() * img.height());
         for d in &self.detections() {
-            paint_detection(&painter, area, Rect::from_min_max(at(d.rect.x, d.rect.y), at(d.rect.x + d.rect.w, d.rect.y + d.rect.h)), d.confidence);
+            paint_detection(&painter, area, Rect::from_min_max(at(d.rect.x, d.rect.y), at(d.rect.x + d.rect.w, d.rect.y + d.rect.h)), d.confidence, true);
         }
 
         let Some(bottom) = scene.minimap.filter(|_| self.scale > 1.0) else { return };
@@ -220,7 +221,8 @@ pub fn bar_separator(ui: &mut egui::Ui) {
     ui.painter().rect_filled(Rect::from_center_size(rect.center(), Vec2::new(1.0, 18.0)), 0.0, Color32::from_white_alpha(36));
 }
 
-fn paint_detection(painter: &egui::Painter, area: Rect, rc: Rect, confidence: f32) {
+/// `labelled`: con el porcentaje encima; en celdas pequeñas solo cabe el recuadro.
+pub fn paint_detection(painter: &egui::Painter, area: Rect, rc: Rect, confidence: f32, labelled: bool) {
     let weak = confidence < 0.5;
     painter.rect_filled(rc, r::SM, c::tint(c::DETECT, 8));
     if weak {
@@ -232,6 +234,9 @@ fn paint_detection(painter: &egui::Painter, area: Rect, rc: Rect, confidence: f3
     for (cx, cy, dx, dy) in [(rc.min.x, rc.min.y, 1.0, 1.0), (rc.max.x, rc.min.y, -1.0, 1.0), (rc.min.x, rc.max.y, 1.0, -1.0), (rc.max.x, rc.max.y, -1.0, -1.0)] {
         painter.line_segment([Pos2::new(cx, cy), Pos2::new(cx + 10.0 * dx, cy)], s);
         painter.line_segment([Pos2::new(cx, cy), Pos2::new(cx, cy + 10.0 * dy)], s);
+    }
+    if !labelled {
+        return;
     }
     let label = format!("persona {}%", (confidence * 100.0) as u32);
     let g = painter.layout_no_wrap(label, theme::font_mono_small(), if weak { c::DETECT } else { Color32::from_rgb(0x1A, 0x06, 0x16) });

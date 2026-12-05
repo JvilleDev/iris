@@ -179,6 +179,13 @@ impl App {
                     self.kiosk = true;
                     self.toast(ToastKind::Info, "Pantalla completa · Esc para salir", false);
                 }
+                // Solo macOS tiene detector.
+                if used > 0 && cfg!(target_os = "macos") {
+                    let (icon, tip) = if self.grid_detections { (Icon::Eye, "Detección de personas activada  (D)") } else { (Icon::EyeOff, "Detección de personas desactivada  (D)") };
+                    if widgets::icon_button(ui, icon, tip).clicked() {
+                        self.grid_detections = !self.grid_detections;
+                    }
+                }
                 if used > 0 {
                     let resp = widgets::ghost(ui, Some(Icon::Reset), if tight { "" } else { "Vaciar" });
                     let resp = if tight { resp.on_hover_text("Vaciar") } else { resp };
@@ -249,20 +256,25 @@ impl App {
         let mut place_host: Option<Uuid> = None;
         let mut open_fs: Option<Uuid> = None;
         let mut edit_host: Option<Uuid> = None;
+        let mut rescan: Option<Uuid> = None;
         let mut shown = 0usize;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 28.0).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            for host in hosts.iter().filter(|h| !h.channels.is_empty()) {
+            // Los hosts sin canales (detectándose, o sin conexión) también salen: si no,
+            // uno recién añadido parece que no se guardó.
+            for host in &hosts {
+                let empty = host.channels.is_empty();
                 let matches_host = q.is_empty() || host.name.to_lowercase().contains(&q) || host.address().to_lowercase().contains(&q);
                 let chans: Vec<&Channel> = host
                     .channels
                     .iter()
                     .filter(|ch| matches_host || ch.name.to_lowercase().contains(&q) || format!("{}", ch.channel_number) == q || format!("ch {:02}", ch.channel_number).contains(&q))
                     .collect();
-                if chans.is_empty() {
+                if chans.is_empty() && !(empty && matches_host) {
                     continue;
                 }
+                shown += usize::from(empty);
                 let collapsed = self.collapsed.contains(&host.id) && q.is_empty();
                 // Cabecera de grupo.
                 let (hr, hresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
@@ -279,18 +291,40 @@ impl App {
                     ui.painter().rect_filled(Rect::from_center_size(caret, Vec2::splat(20.0)), r::MD, c::B_SUBTLE.gamma_multiply(ch_t));
                 }
                 let cresp = cresp.on_hover_text(if collapsed { "Desplegar" } else { "Plegar" });
-                icons::paint(ui.painter(), Icon::CaretRight, caret, 12.0, c::TEXT2.gamma_multiply(1.0 - t));
-                icons::paint(ui.painter(), Icon::CaretDown, caret, 12.0, c::TEXT2.gamma_multiply(t));
+                if !empty {
+                    icons::paint(ui.painter(), Icon::CaretRight, caret, 12.0, c::TEXT2.gamma_multiply(1.0 - t));
+                    icons::paint(ui.painter(), Icon::CaretDown, caret, 12.0, c::TEXT2.gamma_multiply(t));
+                }
                 icons::paint(ui.painter(), if host.channels.len() > 1 { Icon::Drive } else { Icon::Camera }, Pos2::new(hr.min.x + 34.0, hr.min.y + 14.0), 16.0, c::TEXT2);
                 let scanning = self.scanning_hosts.contains(&host.id);
                 let name = truncated(ui.painter(), &host.name, theme::font_strong(), c::TEXT, hr.width() - 56.0);
                 ui.painter().galley(Pos2::new(hr.min.x + 48.0, hr.min.y + 14.0 - name.size().y / 2.0), name, c::TEXT);
-                let sub = if scanning { "Detectando canales…".to_string() } else { host.address() };
-                ui.painter().text(Pos2::new(hr.min.x + 48.0, hr.min.y + 29.0), Align2::LEFT_CENTER, sub, theme::font_mono_small(), if scanning { c::CONNECTING } else { c::TEXT2 });
-                let hresp = hresp.on_hover_text("Doble clic: abrir todos los canales");
+                let (sub, color) = if scanning {
+                    ("Detectando canales…".to_string(), c::CONNECTING)
+                } else if empty {
+                    ("Sin canales".to_string(), c::WARNING)
+                } else {
+                    (host.address(), c::TEXT2)
+                };
+                ui.painter().text(Pos2::new(hr.min.x + 48.0, hr.min.y + 29.0), Align2::LEFT_CENTER, sub, theme::font_mono_small(), color);
+                let hresp = hresp.on_hover_text(if empty { format!("{}\nDoble clic: volver a detectar canales", host.address()) } else { "Doble clic: abrir todos los canales".to_string() });
                 if hresp.double_clicked() {
-                    place_host = Some(host.id);
+                    if !empty {
+                        place_host = Some(host.id);
+                    } else if !scanning {
+                        rescan = Some(host.id);
+                    }
                 }
+                hresp.context_menu(|ui| {
+                    if !scanning && widgets::ghost(ui, Some(Icon::Refresh), "Volver a detectar canales").clicked() {
+                        rescan = Some(host.id);
+                        ui.close();
+                    }
+                    if widgets::ghost(ui, Some(Icon::Pen), "Editar host…").clicked() {
+                        edit_host = Some(host.id);
+                        ui.close();
+                    }
+                });
                 if cresp.clicked() {
                     if collapsed {
                         self.collapsed.remove(&host.id);
@@ -411,6 +445,9 @@ impl App {
         if let Some(h) = edit_host {
             let host = self.store.hosts.iter().find(|x| x.id == h).cloned();
             self.open_host_form(host, false);
+        }
+        if let Some(h) = rescan.and_then(|id| hosts.iter().find(|h| h.id == id)) {
+            self.save_host_and_discover(h.clone());
         }
     }
 
@@ -573,6 +610,9 @@ impl App {
             LayoutKind::OnePlusFive => 3,
         };
         let key = |k: egui::Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+        if key(egui::Key::D) {
+            self.grid_detections = !self.grid_detections;
+        }
         if let Some(cur) = self.selected_slot {
             let mut next = cur;
             if key(egui::Key::ArrowRight) {
@@ -651,6 +691,14 @@ impl App {
             let drag = anim::toggle(ui.ctx(), idn(("cell-drag", ch.id)), dragged, anim::FAST);
             let tint = Color32::WHITE.gamma_multiply(1.0 - 0.5 * dim).gamma_multiply(fade * (1.0 - 0.6 * drag));
             p.add(egui::epaint::RectShape::filled(img, r::MD, tint).with_texture(tex.id(), uv));
+            if let Some(d) = self.grid_detector.as_ref().filter(|_| status == Status::Playing) {
+                let at = |x: f32, y: f32| Pos2::new(img.min.x + (x - uv.min.x) / uv.width() * img.width(), img.min.y + (y - uv.min.y) / uv.height() * img.height());
+                let clip = p.with_clip_rect(rect);
+                for hit in d.detections(ch.id) {
+                    let b = hit.rect;
+                    viewer::paint_detection(&clip, rect, Rect::from_min_max(at(b.x, b.y), at(b.x + b.w, b.y + b.h)), hit.confidence, rect.width() >= 360.0);
+                }
+            }
         }
         let state = match &status {
             Status::Connecting => State::Connecting,
@@ -667,7 +715,8 @@ impl App {
         match &status {
             Status::Connecting if !has_live => {
                 let secs = self.players.get(&key).map_or(0, |w| w.waiting_secs());
-                let text = if narrow { format!("{secs} s") } else { format!("Conectando… {secs} s") };
+                let doing = if key.1 == Mode::Hd { "Cargando HD" } else { "Conectando" };
+                let text = if narrow { format!("{secs} s") } else { format!("{doing}… {secs} s") };
                 if tex.is_some() {
                     // Placa para que se lea sobre la imagen guardada.
                     let size = Vec2::new(if narrow { 56.0 } else { 150.0 }, 56.0);
@@ -699,6 +748,18 @@ impl App {
                 }
             }
             _ => {}
+        }
+        // Cambiando de calidad: se sigue viendo la anterior, con el aviso en el centro.
+        if let Some(mode) = self.incoming_quality(ch.id) {
+            let text = if mode == Mode::Hd { "Cargando HD…" } else { "Cargando SD…" };
+            let g = p.layout_no_wrap(text.into(), theme::font_small(), c::TEXT);
+            let size = Vec2::new(if narrow { 30.0 } else { g.size().x + 42.0 }, 30.0);
+            let plate = Rect::from_center_size(rect.center(), size);
+            p.rect_filled(plate, r::MD, c::PLATE_S);
+            widgets::paint_spinner(ui, Pos2::new(plate.min.x + if narrow { 15.0 } else { 17.0 }, plate.center().y), 14.0, c::CONNECTING);
+            if !narrow {
+                p.galley(Pos2::new(plate.min.x + 32.0, plate.center().y - g.size().y / 2.0), g, c::TEXT);
+            }
         }
         // Etiqueta de canal (abajo-izquierda).
         let label_visible = !compact_labels;
@@ -745,11 +806,11 @@ impl App {
                 p.line_segment([Pos2::new(cx, cy), Pos2::new(cx, cy + 8.0 * dy)], s);
             }
             // Chip de calidad y botones.
-            let (txt, col) = match ch.quality {
-                // Con muchas celdas HD a la vez la rejilla va en SD.
-                Quality::Main if self.grid_key(ch.id).1 == crate::stream::Mode::Tile => ("HD al ampliar", c::LIVE),
-                Quality::Main => ("HD", c::LIVE),
-                Quality::Sub => ("SD", c::TEXT2),
+            let (txt, col) = match (self.grid_key(ch.id).1, ch.quality) {
+                (Mode::Hd, _) => ("HD", c::LIVE),
+                // Con muchas celdas HD a la vez, o fuera de la grande en 1+5, la rejilla va en SD.
+                (_, Quality::Main) => ("HD al ampliar", c::LIVE),
+                (_, Quality::Sub) => ("SD", c::TEXT2),
             };
             let col = col.gamma_multiply(hover_t);
             let g = p.layout_no_wrap(txt.into(), theme::font_mono_small(), col);
@@ -771,6 +832,8 @@ impl App {
         let ctx = &root.ctx().clone();
         let all = self.grid_channels();
         let Some(tile) = self.fullscreen.as_ref().map(|f| self.grid_key(f.channel.id)) else { return };
+        // El mismo modo de imagen que en la rejilla: hay DVR cuyo video solo se ve bien estirado.
+        let mode = self.store.layout.fit;
         let Some(fs) = self.fullscreen.as_mut() else { return };
         let key = (fs.channel.id, Mode::Hd);
         let hd = self.textures.get(&key).map(|t| t.1.clone());
@@ -838,7 +901,7 @@ impl App {
                 close = true; // vuelve al mosaico
             }
             // El minimapa va por encima de la barra para no pisarla en ventanas estrechas.
-            let scene = viewer::Scene { id: idn(("fs-img", fs.channel.id)), tex: &tex, aspect: sz.x / sz.y, fit: FitMode::Contain, radius: 0, minimap: (ui_alpha > 0.01).then_some(76.0) };
+            let scene = viewer::Scene { id: idn(("fs-img", fs.channel.id)), tex: &tex, aspect: sz.x / sz.y, fit: mode, radius: 0, minimap: (ui_alpha > 0.01).then_some(76.0) };
             fs.viewer.show(ui, container, &resp, scene);
             // Lo que se ve es todavía la vista previa: se dice en una esquina.
             if preview && !matches!(status, Status::Failed(_)) {

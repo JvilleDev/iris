@@ -18,7 +18,7 @@ use base64::Engine;
 use hmac::Mac;
 use ofb::cipher::{KeyIvInit, StreamCipher};
 use sha1::Digest as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -390,8 +390,54 @@ fn ptcp_send(socket: &UdpSocket, packet: &PTCPPacket) -> Result<(), String> {
 
 fn ptcp_recv(socket: &UdpSocket, context: &str) -> Result<PTCPPacket, String> {
     let mut buf = [0u8; 4096];
-    let n = socket.recv(&mut buf).map_err(|e| format!("esperando {context}: {e}"))?;
-    PTCPPacket::parse(&buf[..n])
+    // Se saltan los rezagados que no son PTCP (respuestas de la nube o del paso por el router
+    // que llegan cuando ya no se les espera).
+    let mut strays = 0;
+    loop {
+        let n = socket.recv(&mut buf).map_err(|e| format!("esperando {context}: {}", io_reason(&e)))?;
+        match PTCPPacket::parse(&buf[..n]) {
+            Err(_) if strays < 8 => strays += 1,
+            parsed => return parsed,
+        }
+    }
+}
+
+/// Espera por avisos que pueden no llegar nunca: se sigue igual sin ellos.
+const OPTIONAL_WAIT: Duration = Duration::from_millis(500);
+
+/// Lee y descarta hasta `max` datagramas opcionales; al primer silencio se sigue.
+fn drain_optional(socket: &UdpSocket, max: usize) {
+    let mut buf = [0u8; 4096];
+    socket.set_read_timeout(Some(OPTIONAL_WAIT)).ok();
+    for _ in 0..max {
+        if socket.recv(&mut buf).is_err() {
+            break;
+        }
+    }
+    socket.set_read_timeout(Some(UDP_TIMEOUT)).ok();
+}
+
+/// Un tiempo de espera agotado llega como «Resource temporarily unavailable (os error 35)» en
+/// macOS: se dice lo que es.
+fn io_reason(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => "no llegó respuesta a tiempo".into(),
+        _ => e.to_string(),
+    }
+}
+
+/// La nube y el relay contestan, pero el equipo calla al pedirle el canal.
+const DEVICE_SILENT: &str = "el equipo no respondió al abrir el canal. Revisa usuario y contraseña, que el serial sea el suyo y que esté en línea con el P2P activado";
+/// Contesta a través de la nube: se le da más margen que a ella.
+const CHANNEL_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn channel_reply(socket: &UdpSocket) -> Result<DhResponse, String> {
+    let mut buf = [0u8; 4096];
+    let n = socket.recv(&mut buf).map_err(|e| match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => DEVICE_SILENT.to_string(),
+        _ => format!("abriendo el canal: {e}"),
+    })?;
+    parse_dh_response(&String::from_utf8_lossy(&buf[..n]))
 }
 
 // ---------- Peticiones DHGET/DHPOST (localizar el equipo en la nube) ----------
@@ -504,7 +550,7 @@ fn dh_round_trip(socket: &UdpSocket, path: &str, body: Option<&str>, seq: &mut u
                     return Ok(res);
                 }
                 Err(e) => {
-                    last_err = format!("sin respuesta de la nube: {e}");
+                    last_err = format!("sin respuesta de la nube: {}", io_reason(&e));
                     break;
                 }
             }
@@ -540,8 +586,11 @@ fn field<'a>(body: &'a Option<HashMap<String, String>>, key: &str) -> Result<&'a
 // llegue algo que probablemente ya no va a llegar.
 const UDP_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn p2p_handshake(serial: &str, username: &str, password: &str) -> Result<(UdpSocket, PTCPSession), String> {
+fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog) -> Result<(UdpSocket, PTCPSession), String> {
     let mut cseq = 0u32;
+    // Cuánto tarda cada tramo, para saber dónde se va el tiempo.
+    let started = Instant::now();
+    let mut laps: Vec<(&str, Instant)> = vec![];
 
     let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("abriendo socket UDP: {e}"))?;
     socket.set_read_timeout(Some(UDP_TIMEOUT)).ok();
@@ -562,7 +611,13 @@ fn p2p_handshake(serial: &str, username: &str, password: &str) -> Result<(UdpSoc
     let has_creds = !username.is_empty();
     let randsalt = if has_creds {
         let res = dh_round_trip(&socket2, &format!("/info/device/{serial}"), None, &mut cseq, 3)?;
-        res.body.and_then(|b| b.get("body/Info").cloned()).and_then(|i| device_info_randsalt(&i)).unwrap_or_default()
+        let code = res.code;
+        let salt = res.body.and_then(|b| b.get("body/Info").cloned()).and_then(|i| device_info_randsalt(&i));
+        if salt.is_none() {
+            // Hay equipos sin este dato; si luego no contesta, es la pista.
+            log.warn(format!("P2P {serial}: la nube no dio el dato de autenticación del equipo (info/device {code}); se sigue sin él"));
+        }
+        salt.unwrap_or_default()
     } else {
         String::new()
     };
@@ -585,6 +640,7 @@ fn p2p_handshake(serial: &str, username: &str, password: &str) -> Result<(UdpSoc
         None => format!("<body><Identify>{cid_str}</Identify><IpEncrpt>true</IpEncrpt><LocalAddr>{laddr_plain}</LocalAddr><version>5.0.0</version></body>"),
     };
 
+    laps.push(("nube", Instant::now()));
     dh_request(&socket, &format!("/device/{serial}/p2p-channel"), Some(&channel_body), &mut cseq)?;
     // `cseq` es compartido con `socket2` (igual que en el protocolo original) y
     // sigue subiendo con sus peticiones antes de que se lea esta respuesta.
@@ -598,20 +654,18 @@ fn p2p_handshake(serial: &str, username: &str, password: &str) -> Result<(UdpSoc
     socket2.connect(&agent).map_err(|e| format!("conectando al agente del relay: {e}"))?;
     require_ok(dh_round_trip(&socket2, &format!("/relay/start/{token}"), Some("<body><Client>:0</Client></body>"), &mut cseq, 3)?, "relay/start")?;
 
+    laps.push(("relay", Instant::now()));
     // Respuesta al p2p-channel: puede llegar precedida de un 100 provisional, o
     // detrás de algún rezagado de una petición anterior (se descarta por CSeq).
-    let mut buf = [0u8; 4096];
-    let mut res = {
-        let n = socket.recv(&mut buf).map_err(|e| format!("sin respuesta al abrir el canal P2P: {e}"))?;
-        parse_dh_response(&String::from_utf8_lossy(&buf[..n]))?
-    };
+    socket.set_read_timeout(Some(CHANNEL_TIMEOUT)).ok();
+    let mut res = channel_reply(&socket)?;
     for _ in 0..3 {
         if res.code >= 200 && res.cseq.is_none_or(|c| c == channel_cseq) {
             break;
         }
-        let n = socket.recv(&mut buf).map_err(|e| format!("sin respuesta al abrir el canal P2P: {e}"))?;
-        res = parse_dh_response(&String::from_utf8_lossy(&buf[..n]))?;
+        res = channel_reply(&socket)?;
     }
+    socket.set_read_timeout(Some(UDP_TIMEOUT)).ok();
     if res.code == 403 && key.is_none() {
         return Err("el equipo exige usuario y clave para la conexión P2P".into());
     }
@@ -641,9 +695,9 @@ fn p2p_handshake(serial: &str, username: &str, password: &str) -> Result<(UdpSoc
     dh_request(&socket2, &format!("/device/{serial}/relay-channel"), Some(&format!("<body>{relay_auth}<agentAddr>{agent}</agentAddr></body>")), &mut cseq)?;
 
     socket2.connect(&agent).map_err(|e| e.to_string())?;
+    laps.push(("canal", Instant::now()));
     // El aviso del agente es opcional: si no llega, se sigue con PTCP.
-    let mut buf = [0u8; 4096];
-    let _ = socket2.recv(&mut buf);
+    drain_optional(&socket2, 1);
 
     let mut session = PTCPSession::new();
     ptcp_send(&socket2, &session.make(PTCPBody::Sync))?;
@@ -679,6 +733,7 @@ fn p2p_handshake(serial: &str, username: &str, password: &str) -> Result<(UdpSoc
         }
     };
 
+    laps.push(("firma", Instant::now()));
     // Atraviesa el NAT directamente con el equipo (sin relay para el video).
     let cookie: [u8; 4] = rand::random();
     let trans_id: [u8; 12] = rand::random();
@@ -693,9 +748,7 @@ fn p2p_handshake(serial: &str, username: &str, password: &str) -> Result<(UdpSoc
 
     let ack = [b"\xfe\xfe\xff\xe7".to_vec(), cookie.to_vec(), rtrans_id, b"\x7f\xd6\xff\xf7".to_vec(), cid_inv, b"\xff\xfb\xff\xf7\xff\xfe".to_vec(), ip_to_bytes(device_laddr)].concat();
     socket.send(&ack).map_err(|e| format!("confirmando NAT: {e}"))?;
-    for _ in 0..5 {
-        let _ = socket.recv(&mut buf);
-    }
+    drain_optional(&socket, 5);
 
     // Sesión PTCP de verdad, ya hablando directo con el equipo.
     let mut session = PTCPSession::new();
@@ -746,7 +799,58 @@ fn p2p_handshake(serial: &str, username: &str, password: &str) -> Result<(UdpSoc
         }
     }
 
+    laps.push(("directo", Instant::now()));
+    let mut from = started;
+    let spent: Vec<String> = laps.iter().map(|(name, at)| format!("{name} {:.1}", at.duration_since(std::mem::replace(&mut from, *at)).as_secs_f32())).collect();
+    log.info(format!("P2P {serial}: tiempos (s): {}", spent.join(" · ")));
     Ok((socket, session))
+}
+
+/// Equipos que solo contestaron sin el bloque de autenticación P2P (firmwares antiguos): la
+/// próxima vez, aun tras reiniciar, se les pide así directamente y se ahorra la espera.
+fn plain_devices() -> &'static Mutex<HashSet<String>> {
+    static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(std::fs::read_to_string(plain_file()).unwrap_or_default().lines().map(str::to_string).collect()))
+}
+
+fn plain_file() -> std::path::PathBuf {
+    crate::store::data_dir().join("p2p-clasico.txt")
+}
+
+/// Recuerda (o olvida) que `serial` usa el canal clásico.
+fn remember_plain(serial: &str, plain: bool) {
+    let mut set = plain_devices().lock().unwrap();
+    if plain {
+        set.insert(serial.to_string());
+    } else {
+        set.remove(serial);
+    }
+    // Si no se puede guardar, solo se vuelve a esperar una vez al reabrir.
+    let _ = std::fs::write(plain_file(), set.iter().map(|s| format!("{s}\n")).collect::<String>());
+}
+
+/// Abre el túnel. Si el equipo calla ante el canal autenticado se prueba el clásico, que no
+/// manda la clave (así no se arriesga un bloqueo): el video sigue pidiéndola por el túnel.
+fn open_tunnel(serial: &str, username: &str, password: &str, log: &EventLog) -> Result<Tunnel, String> {
+    if plain_devices().lock().unwrap().contains(serial) {
+        let plain = start_tunnel(serial, "", "", log);
+        if plain.is_err() {
+            remember_plain(serial, false);
+        }
+        return plain;
+    }
+    match start_tunnel(serial, username, password, log) {
+        Err(e) if e == DEVICE_SILENT && !username.is_empty() => {
+            log.info(format!("P2P {serial}: el equipo no contestó; se prueba el canal clásico…"));
+            let plain = start_tunnel(serial, "", "", log).map_err(|other| {
+                log.info(format!("P2P {serial}: el canal clásico tampoco: {other}"));
+                e
+            })?;
+            remember_plain(serial, true);
+            Ok(plain)
+        }
+        other => other,
+    }
 }
 
 // ---------- Túnel en marcha: hilos que mueven datos entre el equipo y ffmpeg ----------
@@ -798,7 +902,7 @@ fn grow_receive_buffer(socket: &UdpSocket) {
 fn grow_receive_buffer(_: &UdpSocket) {}
 
 fn start_tunnel(serial: &str, username: &str, password: &str, log: &EventLog) -> Result<Tunnel, String> {
-    let (socket, session) = p2p_handshake(serial, username, password)?;
+    let (socket, session) = p2p_handshake(serial, username, password, log)?;
     grow_receive_buffer(&socket);
     let socket = Arc::new(socket);
     let session = Arc::new(Mutex::new(session));
@@ -1072,7 +1176,7 @@ fn ensure_tunnel(serial: &str, username: &str, password: &str, log: &EventLog) -
         }
     }
     log.info(format!("P2P {serial}: abriendo túnel…"));
-    match start_tunnel(serial, username, password, log) {
+    match open_tunnel(serial, username, password, log) {
         Ok(tunnel) => {
             let ports = tunnel.ports;
             log.info(format!("P2P {serial}: túnel listo en 127.0.0.1:{} (web en :{})", ports.rtsp, ports.http));
@@ -1183,6 +1287,17 @@ mod tests {
         let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
         assert_eq!(device_info_randsalt(&b64), Some("abc123".to_string()));
         assert_eq!(device_info_randsalt(""), None);
+    }
+
+    #[test]
+    fn a_silent_device_is_explained_without_system_error_codes() {
+        let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.connect(silent.local_addr().unwrap()).unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        assert_eq!(channel_reply(&socket).err().as_deref(), Some(DEVICE_SILENT));
+        let e = ptcp_recv(&socket, "la firma del relay").err().unwrap();
+        assert_eq!(e, "esperando la firma del relay: no llegó respuesta a tiempo");
     }
 
     #[test]

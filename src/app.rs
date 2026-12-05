@@ -1,4 +1,5 @@
 use crate::anim;
+use crate::detect::PersonDetector;
 use crate::discovery::{self, Discovered};
 use crate::icons::Icon;
 use crate::log::{EventLog, Level};
@@ -61,7 +62,7 @@ pub enum Bg {
     /// Tramos grabados de la búsqueda número `.0`.
     Recordings(u64, Result<Vec<crate::recordings::Segment>, String>),
     /// `None`: no hubo conexión.
-    Channels(Uuid, Option<Vec<Channel>>),
+    Channels(Uuid, Option<(Brand, Vec<Channel>)>),
     Info(Uuid, crate::deviceinfo::DeviceInfo),
     /// Resultado de «Obtener información» en el formulario (antes de guardar).
     Probe(Uuid, crate::deviceinfo::DeviceInfo),
@@ -126,6 +127,9 @@ pub struct App {
     pub textures: HashMap<(Uuid, Mode), (u64, egui::TextureHandle)>,
     pub snapshots: Snapshots,
     pub fullscreen: Option<Fullscreen>,
+    /// Detección de personas en las celdas de la rejilla; se crea con el primer frame.
+    pub grid_detector: Option<PersonDetector>,
+    pub grid_detections: bool,
     pub playback: crate::playback::Playback,
     /// Última vez que cada canal de la rejilla estuvo a la vista (para `GRID_TTL`).
     seen: HashMap<Uuid, Instant>,
@@ -178,6 +182,8 @@ impl App {
             textures: HashMap::new(),
             snapshots: Snapshots::new(crate::store::data_dir().join("snapshots")),
             fullscreen: None,
+            grid_detector: None,
+            grid_detections: true,
             playback: Default::default(),
             seen: HashMap::new(),
             events: EventsUi { open: false, levels: [true; 3], filter: String::new() },
@@ -212,9 +218,17 @@ impl App {
         self.store.layout.slots.iter().flatten().filter_map(|id| all.iter().find(|c| c.id == *id).cloned()).collect()
     }
 
-    /// Flujo con el que se ve un canal en la rejilla.
+    /// Flujo con el que se ve un canal en la rejilla: mientras cambia de calidad, el que ya
+    /// tiene imagen.
     pub fn grid_key(&self, id: Uuid) -> (Uuid, Mode) {
-        (id, grid_player(&self.players, id).unwrap_or(Mode::Tile))
+        let shown = GRID_MODES.into_iter().find(|m| self.textures.contains_key(&(id, *m)));
+        (id, shown.or_else(|| grid_player(&self.players, id)).unwrap_or(Mode::Tile))
+    }
+
+    /// La calidad que se está abriendo mientras la celda sigue enseñando la otra.
+    pub fn incoming_quality(&self, id: Uuid) -> Option<Mode> {
+        let shown = self.grid_key(id).1;
+        GRID_MODES.into_iter().find(|m| *m != shown && self.players.get(&(id, *m)).is_some_and(|p| p.seq() == 0 && p.status() == Status::Connecting))
     }
 
     /// Estado de un canal para los indicadores (solo hay flujo si está en la rejilla o en pantalla completa).
@@ -272,9 +286,18 @@ impl App {
         let hd_cells = channels.iter().filter(|c| c.quality == Quality::Main && page.contains(&Some(c.id))).count();
         // Los que ya no se ven: entran al final, solo los que quepan.
         let mut hidden = vec![];
+        let layout = self.store.layout.kind;
+        // La celda grande de 1+5 es la primera de cada página.
+        let big = page.first().copied().flatten();
         for c in channels {
-            let mut mode = grid_mode(c.quality, hd_cells);
+            let mut mode = cell_mode(layout, big == Some(c.id), c.quality, hd_cells);
             let mut kept_since = None;
+            // Al cambiar de calidad a la vista, el flujo anterior sigue hasta que el nuevo dé imagen.
+            let other = if mode == Mode::Tile { Mode::Hd } else { Mode::Tile };
+            if visible.contains(&c.id) && self.textures.contains_key(&(c.id, other)) && self.players.get(&(c.id, mode)).is_none_or(|p| p.seq() == 0) {
+                let url = if other == Mode::Tile { c.sub_url.clone() } else { c.main_url.clone() };
+                wanted.push((c.id, other, c.display_name(), url));
+            }
             if !visible.contains(&c.id) {
                 // Fuera de la vista (otra página, pantalla completa o Dispositivos) solo se
                 // conservan flujos ya abiertos, tal como están, hasta que vence el TTL.
@@ -347,6 +370,41 @@ impl App {
         }
     }
 
+    /// Quita de la rejilla las celdas de entradas sin cámara (el canal sigue en su host).
+    fn close_empty_channels(&mut self) {
+        // La que está a pantalla completa se deja: allí se lee el motivo.
+        let fs = self.fullscreen.as_ref().map(|f| f.channel.id);
+        // Si la otra calidad del mismo canal sí da video, cámara hay.
+        let has_video = |id: Uuid| GRID_MODES.iter().any(|m| self.players.get(&(id, *m)).is_some_and(|p| p.seq() > 0));
+        let empty: Vec<Uuid> = self.players.iter().filter(|((id, mode), p)| GRID_MODES.contains(mode) && p.no_camera() && !has_video(*id) && fs != Some(*id) && self.store.layout.slots.contains(&Some(*id))).map(|((id, _), _)| *id).collect();
+        if empty.is_empty() {
+            return;
+        }
+        for &id in &empty {
+            self.store.remove_from_grid(id);
+        }
+        self.selected_slot = None;
+        let n = empty.len();
+        let what = if n == 1 { "1 canal sin cámara: se quitó".to_string() } else { format!("{n} canales sin cámara: se quitaron") };
+        self.toast(ToastKind::Info, format!("{what} de la rejilla"), false);
+        self.ctx.request_repaint();
+    }
+
+    /// Pasa al detector el último frame de cada celda a la vista, sea SD o HD.
+    fn feed_grid_detector(&mut self) {
+        let on = self.grid_detections && self.tab == Tab::Live && self.fullscreen.is_none();
+        let visible: Vec<Uuid> = if on { self.store.layout.page_slots().iter().flatten().copied().collect() } else { vec![] };
+        for &id in &visible {
+            let Some(player) = self.players.get(&self.grid_key(id)).filter(|p| p.status() == Status::Playing) else { continue };
+            if let Some(jpeg) = player.frame().and_then(|f| f.jpeg.clone()) {
+                self.grid_detector.get_or_insert_with(|| PersonDetector::spawn(self.ctx.clone())).submit(id, &jpeg, self.store.layout.fit.analysis_aspect());
+            }
+        }
+        if let Some(d) = &mut self.grid_detector {
+            d.retain(&visible);
+        }
+    }
+
     pub fn open_fullscreen(&mut self, c: ActiveChannel) {
         self.last_pointer_move = Instant::now();
         self.fullscreen = Some(Fullscreen { channel: c, viewer: Viewer::default(), pin_ui: false });
@@ -373,9 +431,13 @@ impl App {
                 Bg::Channels(host_id, channels) => {
                     self.scanning_hosts.remove(&host_id);
                     // Sin conexión no se toca nada; el motivo ya salió como error en los eventos.
-                    let Some(channels) = channels else { continue };
+                    let Some((brand, channels)) = channels else { continue };
                     let n = channels.len();
-                    let name = self.store.hosts.iter().find(|h| h.id == host_id).map(|h| h.name.clone()).unwrap_or_default();
+                    let mut name = String::new();
+                    if let Some(h) = self.store.hosts.iter_mut().find(|h| h.id == host_id) {
+                        h.brand = brand;
+                        name = h.name.clone();
+                    }
                     self.store.set_channels(host_id, channels);
                     self.toast(ToastKind::Success, format!("{name} añadido · {n} {}", if n == 1 { "canal" } else { "canales" }), false);
                 }
@@ -657,12 +719,17 @@ impl eframe::App for App {
             }
         }
         self.poll_background();
-        if let Some(fs) = &mut self.fullscreen {
-            if let Some(frame) = self.players.get(&(fs.channel.id, Mode::Hd)).and_then(|p| p.frame()) {
-                fs.viewer.feed(&frame, ctx);
+        if let Some(id) = self.fullscreen.as_ref().map(|f| f.channel.id) {
+            // Mientras llega el HD se analiza el SD que se está viendo.
+            let hd = self.players.get(&(id, Mode::Hd)).and_then(|p| p.frame());
+            let frame = hd.or_else(|| self.players.get(&self.grid_key(id)).and_then(|p| p.frame()));
+            if let (Some(frame), Some(fs)) = (frame, &mut self.fullscreen) {
+                fs.viewer.feed(&frame, self.store.layout.fit, ctx);
             }
         }
         self.reconcile_streams();
+        self.close_empty_channels();
+        self.feed_grid_detector();
         self.playback_tick();
     }
 
@@ -1054,7 +1121,7 @@ impl App {
     fn shortcuts_window(&mut self, ctx: &egui::Context) {
         Self::floating(ctx, egui::Window::new("Atajos de teclado")).open(&mut self.show_shortcuts).frame(Self::window_frame(ctx)).resizable(false).default_width(480.0).show(ctx, |ui| {
             let m = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
-            let rows: [(&[&str], &str); 16] = [
+            let rows: [(&[&str], &str); 17] = [
                 (&[m, "1 / 2 / 3"], "Ir a En vivo / Dispositivos / Grabaciones"),
                 (&["Espacio"], "Grabaciones: reproducir / pausar"),
                 (&["← / →"], "Grabaciones: saltar 30 s"),
@@ -1067,6 +1134,7 @@ impl App {
                 (&["A"], "Imagen: ajustar / llenar / estirar"),
                 (&[m, "← / →"], "Página anterior / siguiente"),
                 (&["K"], "Rejilla a pantalla completa"),
+                (&["D"], "Mostrar u ocultar la detección de personas"),
                 (&["Enter"], "Abrir la celda seleccionada en pantalla completa"),
                 (&["Supr"], "Quitar la celda seleccionada"),
                 (&["Esc"], "Salir de pantalla completa"),
@@ -1102,6 +1170,16 @@ fn grid_mode(quality: Quality, hd_cells: usize) -> Mode {
     }
 }
 
+/// En 1+5 manda la posición: la grande en HD y las demás en SD, así que al cambiar la grande
+/// las dos cámaras cambian de calidad. En el resto, la de cada canal.
+fn cell_mode(layout: LayoutKind, big: bool, quality: Quality, hd_cells: usize) -> Mode {
+    match layout {
+        LayoutKind::OnePlusFive if big => Mode::Hd,
+        LayoutKind::OnePlusFive => Mode::Tile,
+        LayoutKind::Square => grid_mode(quality, hd_cells),
+    }
+}
+
 fn grid_player<T>(players: &HashMap<(Uuid, Mode), T>, id: Uuid) -> Option<Mode> {
     GRID_MODES.into_iter().find(|m| players.contains_key(&(id, *m)))
 }
@@ -1117,6 +1195,13 @@ mod tests {
         let kept: Vec<u64> = recent_that_fit(hidden.clone(), 16).collect();
         assert_eq!(kept, [0, 1], "junto a una rejilla 4×4 caben los dos más recientes");
         assert_eq!(recent_that_fit(hidden, 30).count(), 0);
+    }
+
+    #[test]
+    fn in_one_plus_five_only_the_big_cell_is_hd() {
+        assert_eq!(cell_mode(LayoutKind::OnePlusFive, true, Quality::Sub, 0), Mode::Hd);
+        assert_eq!(cell_mode(LayoutKind::OnePlusFive, false, Quality::Main, 1), Mode::Tile);
+        assert_eq!(cell_mode(LayoutKind::Square, true, Quality::Sub, 0), Mode::Tile);
     }
 
     #[test]

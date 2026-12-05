@@ -358,7 +358,7 @@ fn fetch_over_p2p(h: &Host, serial: &str, log: &EventLog) -> DeviceInfo {
             // El serie con el que se llegó es el bueno para volver a conectar.
             info.serial = serial.to_string();
         }
-        Err(e) => info.notes.push(format!("P2P: {e}")),
+        Err(e) => info.notes.push(e),
     }
     info
 }

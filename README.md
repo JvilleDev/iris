@@ -28,7 +28,7 @@
 | 🌐 **P2P Dahua** | Añade un NVR solo con su número de serie y credenciales, sin estar en su red ni abrir puertos. |
 | 🔄 **Actualizaciones** | Los paquetes publicados se actualizan solos; basta con reiniciar. |
 | ⏪ **Grabaciones** | Busca en NVR Dahua, reproduce y guarda tramos de hasta 1 h en MP4. |
-| 🧍 **Detección de personas** | Con Vision, en la vista HD (solo macOS). |
+| 🧍 **Detección de personas** | Con Vision, en la rejilla y en pantalla completa, en SD o HD (solo macOS). |
 | 🪶 **Nativo** | Sin Electron ni navegador: un binario en Rust + egui. |
 
 Compatible con **Dahua, Hikvision, Reolink, ONVIF** y cualquier URL **RTSP** genérica.

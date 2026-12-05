@@ -281,7 +281,7 @@ impl App {
             return;
         };
         if let Some(f) = w.frame().filter(|_| p.texture.as_ref().map(|t| t.0) != Some(w.seq())) {
-            p.viewer.feed(&f, &self.ctx);
+            p.viewer.feed(&f, self.store.layout.fit, &self.ctx);
             let img = egui::ColorImage::from_rgb([f.width, f.height], &f.rgb);
             match &mut p.texture {
                 Some((seq, tex)) => {
