@@ -249,6 +249,12 @@ impl App {
                 if widgets::secondary(ui, Some(Icon::Wifi), "Escanear red").clicked() {
                     self.start_discovery();
                 }
+                if !hosts.is_empty() && widgets::secondary(ui, Some(Icon::Share), "Exportar").on_hover_text("Guarda hosts en un archivo .iris para compartirlos").clicked() {
+                    self.exporting = Some(hosts.iter().map(|h| h.id).collect());
+                }
+                if widgets::secondary(ui, Some(Icon::Import), "Importar").on_hover_text("Abre un archivo .iris (también puedes soltarlo en la ventana)").clicked() {
+                    self.pick_config();
+                }
             });
         });
         ui.add_space(8.0);
@@ -336,6 +342,9 @@ impl App {
                             }
                             if widgets::icon_button(ui, Icon::Info, "Información del dispositivo").clicked() {
                                 self.info_view = Some(host.id);
+                            }
+                            if widgets::icon_button(ui, Icon::Share, "Compartir este host").clicked() {
+                                self.exporting = Some([host.id].into());
                             }
                             if !host.channels.is_empty() {
                                 ui.add_space(4.0);

@@ -68,6 +68,16 @@ elige «Serial (P2P)» y escribe el serial (está en la etiqueta del equipo) y s
 «Probar conexión» abre el túnel antes de guardar. El protocolo no tiene documentación oficial; está
 reconstruido por ingeniería inversa en [`src/p2p.rs`](src/p2p.rs).
 
+## 📤 Compartir la configuración
+
+En **Dispositivos**, «Exportar» (o el botón de compartir de un host) guarda los hosts elegidos en
+un archivo `.iris`. Al abrirlo con doble clic, soltarlo en la ventana o usar «Importar», Iris
+enseña qué va a añadir o actualizar y espera tu confirmación.
+
+> [!WARNING]
+> El `.iris` lleva usuarios, contraseñas y series P2P **sin cifrar**. Compártelo solo con quien deba
+> ver las cámaras y bórralo después.
+
 ## 🔄 Actualizaciones
 
 Al abrir, y cada 6 h, Iris mira si hay un release nuevo. Si lo hay, lo descarga, comprueba su

@@ -156,6 +156,9 @@ pub struct App {
     pub confirm_delete: Option<Uuid>,
     /// Canal que se está renombrando: (host, canal, texto escrito).
     pub renaming: Option<(Uuid, Uuid, String)>,
+    /// Hosts marcados para compartir, mientras su diálogo está abierto.
+    pub exporting: Option<HashSet<Uuid>>,
+    pub importing: Option<crate::share::Import>,
     /// Vista a la que se está poniendo nombre: (la que se renombra, o ninguna si es nueva; texto).
     pub naming_view: Option<(Option<Uuid>, String)>,
     /// Host cuya ventana de información está abierta.
@@ -189,6 +192,7 @@ impl App {
         let store = Store::load(log.clone());
         let (bg_tx, bg_rx) = mpsc::channel();
         theme::install(&cc.egui_ctx);
+        crate::open::attach(&cc.egui_ctx);
         log.info(format!("Iris {} iniciado", crate::update::VERSION));
         let wake = cc.egui_ctx.clone();
         let update_rx = crate::update::start(move || wake.request_repaint());
@@ -213,6 +217,8 @@ impl App {
             form: None,
             confirm_delete: None,
             renaming: None,
+            exporting: None,
+            importing: None,
             naming_view: None,
             info_view: None,
             discovery: None,
@@ -668,7 +674,7 @@ impl App {
             self.shortcut(format!("{CMD}+F"), "Buscar canal");
         }
         // Teclas simples: solo si ningún campo de texto tiene el foco y no hay modal.
-        if ctx.egui_wants_keyboard_input() || self.form.is_some() || self.confirm_delete.is_some() || self.renaming.is_some() || self.naming_view.is_some() || self.info_view.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.form.is_some() || self.confirm_delete.is_some() || self.renaming.is_some() || self.naming_view.is_some() || self.info_view.is_some() || self.exporting.is_some() || self.importing.is_some() {
             return;
         }
         if consume(ctx, Modifiers::NONE, Key::Questionmark) || consume(ctx, Modifiers::SHIFT, Key::Slash) {
@@ -773,6 +779,9 @@ impl eframe::App for App {
             }
         }
         self.poll_background();
+        for path in crate::open::take() {
+            self.open_config(&path);
+        }
         if let Some(id) = self.fullscreen.as_ref().map(|f| f.channel.id) {
             // Mientras llega el HD se analiza el SD que se está viendo.
             let hd = self.players.get(&(id, Mode::Hd)).and_then(|p| p.frame());
@@ -791,6 +800,9 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         self.handle_shortcuts(ctx);
+        // Soltar un `.iris` sobre la ventana también lo abre.
+        let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        crate::open::push(dropped);
         if ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_down()) {
             self.last_pointer_move = Instant::now();
         }
@@ -1062,6 +1074,8 @@ impl App {
         self.delete_modal(ctx);
         self.rename_modal(ctx);
         self.view_name_modal(ctx);
+        self.export_modal(ctx);
+        self.import_modal(ctx);
         self.info_modal(ctx);
         self.discovery_window(ctx);
         self.shortcuts_window(ctx);

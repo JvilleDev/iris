@@ -36,6 +36,10 @@ pub enum Icon {
     Play,
     Pause,
     History,
+    /// Bandeja con flecha hacia fuera.
+    Share,
+    /// Bandeja con flecha hacia dentro.
+    Import,
 }
 
 /// Dibuja `icon` centrado en `c`, de `size` px de lado.
@@ -196,6 +200,15 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, color: Color32) {
         Icon::Pause => {
             line(&[(9.0, 5.0), (9.0, 19.0)]);
             line(&[(15.0, 5.0), (15.0, 19.0)]);
+        }
+        Icon::Share | Icon::Import => {
+            line(&[(5.0, 13.0), (5.0, 20.0), (19.0, 20.0), (19.0, 13.0)]);
+            line(&[(12.0, 3.5), (12.0, 15.0)]);
+            if icon == Icon::Share {
+                line(&[(7.5, 8.0), (12.0, 3.5), (16.5, 8.0)]);
+            } else {
+                line(&[(7.5, 10.5), (12.0, 15.0), (16.5, 10.5)]);
+            }
         }
         Icon::History => {
             circle(12.0, 12.0, 9.0);

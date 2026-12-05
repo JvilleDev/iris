@@ -35,6 +35,12 @@ Section
   WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
+  ; Abrir un .iris (configuración compartida) lo pasa a Iris.
+  WriteRegStr HKCU "Software\Classes\.iris" "" "Iris.Config"
+  WriteRegStr HKCU "Software\Classes\Iris.Config" "" "Configuración de Iris"
+  WriteRegStr HKCU "Software\Classes\Iris.Config\DefaultIcon" "" "$INSTDIR\iris.exe,0"
+  WriteRegStr HKCU "Software\Classes\Iris.Config\shell\open\command" "" '"$INSTDIR\iris.exe" "%1"'
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 ; No toca los datos del usuario (%APPDATA%\Iris).
@@ -45,4 +51,6 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Iris.lnk"
   Delete "$DESKTOP\Iris.lnk"
   DeleteRegKey HKCU "${UNINSTALL}"
+  DeleteRegKey HKCU "Software\Classes\.iris"
+  DeleteRegKey HKCU "Software\Classes\Iris.Config"
 SectionEnd

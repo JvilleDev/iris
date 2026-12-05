@@ -176,6 +176,11 @@ fn update_uninstall_entry(exe: &Path, version: &str) {
     if exe.with_file_name("uninstall.exe").exists() {
         let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Iris";
         let _ = run(hidden(Command::new("reg")).args(["add", key, "/v", "DisplayVersion", "/d", version, "/f"]));
+        // Quien instaló una versión anterior a los archivos .iris no tiene la asociación.
+        let open = format!("\"{}\" \"%1\"", exe.display());
+        for (key, value) in [(r"HKCU\Software\Classes\.iris", "Iris.Config"), (r"HKCU\Software\Classes\Iris.Config\shell\open\command", open.as_str())] {
+            let _ = run(hidden(Command::new("reg")).args(["add", key, "/ve", "/d", value, "/f"]));
+        }
     }
 }
 

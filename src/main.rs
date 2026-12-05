@@ -14,10 +14,12 @@ mod live;
 mod log;
 mod model;
 mod onvif;
+mod open;
 mod p2p;
 mod playback;
 mod recordings;
 mod rtsp;
+mod share;
 mod snapshots;
 mod store;
 mod stream;
@@ -85,6 +87,16 @@ fn main() -> eframe::Result {
         print_recordings(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1), args.get(3).map(|s| s.as_str()));
         return Ok(());
     }
+    // Archivos `.iris` con los que se abre la app.
+    let files: Vec<std::path::PathBuf> = args.iter().skip(1).map(std::path::PathBuf::from).filter(|p| open::is_config(p)).collect();
+    if !cfg!(target_os = "macos") {
+        let dir = store::data_dir();
+        if open::hand_over(&dir, &files) {
+            return Ok(());
+        }
+        open::listen(&dir);
+    }
+    open::push(files);
     children::install();
     let mut viewport = egui::ViewportBuilder::default().with_title("Iris").with_inner_size([1440.0, 900.0]).with_min_inner_size([960.0, 600.0]);
     // Icono de la ventana y del Dock (también con `cargo run`, sin .app).
@@ -94,5 +106,24 @@ fn main() -> eframe::Result {
         viewport = viewport.with_fullsize_content_view(true).with_title_shown(false).with_titlebar_shown(false);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("Iris", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    run(options)
+}
+
+fn creator() -> eframe::AppCreator<'static> {
+    Box::new(|cc| Ok(Box::new(app::App::new(cc))))
+}
+
+/// Con el bucle de eventos a mano para engancharse a la app de Cocoa antes de que arranque.
+#[cfg(target_os = "macos")]
+fn run(options: eframe::NativeOptions) -> eframe::Result {
+    let event_loop = winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
+    open::install_finder_handler();
+    let mut app = eframe::create_native("Iris", options, creator(), &event_loop);
+    event_loop.run_app(&mut app)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run(options: eframe::NativeOptions) -> eframe::Result {
+    eframe::run_native("Iris", options, creator())
 }

@@ -25,6 +25,19 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Conectar con cámaras y NVR de la red local.</string>
+<key>UTExportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>local.johann.Iris.config</string>
+<key>UTTypeDescription</key><string>Configuración de Iris</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>iris</string></array></dict>
+</dict></array>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>Configuración de Iris</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>CFBundleTypeIconFile</key><string>AppIcon</string>
+<key>LSHandlerRank</key><string>Owner</string>
+<key>LSItemContentTypes</key><array><string>local.johann.Iris.config</string></array>
+</dict></array>
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP"
