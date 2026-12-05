@@ -28,6 +28,7 @@
 | 🌐 **P2P Dahua** | Añade un NVR solo con su número de serie y credenciales, sin estar en su red ni abrir puertos. |
 | 🔄 **Actualizaciones** | Los paquetes publicados se actualizan solos; basta con reiniciar. |
 | ⏪ **Grabaciones** | Busca en NVR Dahua, reproduce y guarda tramos de hasta 1 h en MP4. |
+| 🔖 **Vistas** | Guarda la rejilla con sus cámaras bajo un nombre y vuelve a ella con doble clic. |
 | 🧍 **Detección de personas** | Con Vision, en la rejilla y en pantalla completa, en SD o HD (solo macOS). |
 | 🪶 **Nativo** | Sin Electron ni navegador: un binario en Rust + egui. |
 
@@ -109,8 +110,9 @@ Los clips se guardan en `Videos/Iris` (`Películas/Iris` en macOS).
 
 | | macOS | Windows |
 |---|---|---|
-| Decodificación HD | VideoToolbox | `-hwaccel auto` (D3D11VA/DXVA si hay) |
+| Decodificación por hardware (todos los flujos) | VideoToolbox | `-hwaccel auto` (D3D11VA/DXVA si hay) |
 | Detección de personas | Vision | aún no disponible |
+| Indicador de consumo | CPU, RAM y GPU | CPU y RAM |
 
 Cada flujo a la vista es un proceso ffmpeg (hasta 18 contando los de otras páginas que aún no
 vencen). Se cierran con la app; si esta cae de golpe, en macOS los huérfanos se barren al volver

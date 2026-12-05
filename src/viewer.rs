@@ -65,19 +65,26 @@ impl Viewer {
     }
 
     /// `0`, `+`, `−` y `D`; con zoom, las flechas desplazan (y quien llama ya no las ve).
-    pub fn keys(&mut self, ctx: &egui::Context) {
+    /// Devuelve la tecla usada y lo que hizo, para avisarlo.
+    pub fn keys(&mut self, ctx: &egui::Context) -> Option<(&'static str, String)> {
         let k = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        let zoom = |scale: f32| format!("Zoom {scale:.1}×");
+        let mut done = None;
         if k(Key::Num0) {
             self.reset_zoom();
+            done = Some(("0", "Zoom restablecido".to_string()));
         }
         if k(Key::Equals) || k(Key::Plus) {
             self.scale = next_zoom(self.scale, true);
+            done = Some(("+", zoom(self.scale)));
         }
         if k(Key::Minus) {
             self.scale = next_zoom(self.scale, false);
+            done = Some(("−", zoom(self.scale)));
         }
         if k(Key::D) {
             self.show_detections = !self.show_detections;
+            done = Some(("D", if self.show_detections { "Recuadros de personas visibles" } else { "Recuadros de personas ocultos" }.to_string()));
         }
         if self.scale > 1.0 {
             // Con Shift el paso es mayor.
@@ -88,6 +95,7 @@ impl Viewer {
                 }
             }
         }
+        done
     }
 
     /// Pinta la imagen en `area` con el zoom actual, los recuadros y, con zoom, el minimapa.
@@ -160,9 +168,9 @@ impl Viewer {
         if self.detector.is_some() && cfg!(target_os = "macos") {
             let count = self.detections().len();
             let (icon, text) = match (self.show_detections, count) {
-                (false, _) => (Icon::EyeOff, "Detección oculta".to_string()),
-                (true, 1) => (Icon::Eye, "1 persona".into()),
-                (true, n) => (Icon::Eye, format!("{n} personas")),
+                (false, _) => (Icon::PersonOff, "Detección oculta".to_string()),
+                (true, 1) => (Icon::Person, "1 persona".into()),
+                (true, n) => (Icon::Person, format!("{n} personas")),
             };
             let resp = widgets::ghost(ui, Some(icon), &text).on_hover_text("Mostrar u ocultar los recuadros  (D)");
             if count > 0 {

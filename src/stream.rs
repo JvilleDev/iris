@@ -271,7 +271,8 @@ fn ffmpeg_path() -> String {
     known.iter().find(|p| std::path::Path::new(p).exists()).map(|p| p.to_string()).unwrap_or_else(|| exe.into())
 }
 
-/// Aceleración por hardware para el modo HD (en el resto, ffmpeg decide o cae a software).
+/// Decodificación por hardware, en todos los modos. Si el equipo no puede con un códec o se
+/// agotan sus sesiones, ffmpeg sigue por software sin más.
 fn hwaccel() -> &'static str {
     if cfg!(target_os = "macos") { "videotoolbox" } else { "auto" }
 }
@@ -289,9 +290,9 @@ pub fn ffmpeg_command() -> Command {
 
 fn ffmpeg_args(url: &str, mode: Mode) -> Vec<String> {
     let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin"].map(String::from).into();
-    if mode != Mode::Tile {
-        a.extend(["-hwaccel", hwaccel()].map(String::from));
-    }
+    // Un hilo para filtrar y otro para el JPEG: con los que ffmpeg pone por defecto (uno por
+    // núcleo) cada flujo ocupa el doble o más de memoria sin gastar menos CPU.
+    a.extend(["-filter_threads", "1", "-hwaccel", hwaccel()].map(String::from));
     match mode {
         Mode::Playback(speed) if speed > 1 => {
             if speed >= KEYFRAMES_FROM {
@@ -312,7 +313,7 @@ fn ffmpeg_args(url: &str, mode: Mode) -> Vec<String> {
             (format!("{faster}fps={PLAYBACK_FPS},scale=w='min(1920,iw)':h=-2"), "4")
         }
     };
-    a.extend(["-vf", &vf, "-q:v", q, "-f", "mjpeg", "pipe:1"].map(String::from));
+    a.extend(["-vf", &vf, "-q:v", q, "-threads", "1", "-f", "mjpeg", "pipe:1"].map(String::from));
     // Segunda salida sin recodificar: una línea por paquete original en stderr, para medir fps y kb/s.
     a.extend(["-map", "0:v:0", "-c:v", "copy", "-flush_packets", "1", "-f", "framecrc", "pipe:2"].map(String::from));
     a
@@ -650,6 +651,15 @@ mod tests {
         let st = stats.expect("stats");
         assert!((12.0..18.0).contains(&st.fps), "{st:?}");
         assert!(st.kbps > 0.0, "{st:?}");
+    }
+
+    #[test]
+    fn every_mode_asks_for_hardware_decoding_before_the_input() {
+        for mode in [Mode::Tile, Mode::Hd, Mode::Playback(1), Mode::Playback(16)] {
+            let args = ffmpeg_args("rtsp://camara/1", mode);
+            let hw = args.iter().position(|a| a == "-hwaccel").expect("sin aceleración");
+            assert!(hw < args.iter().position(|a| a == "-i").unwrap());
+        }
     }
 
     #[test]

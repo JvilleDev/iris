@@ -428,6 +428,8 @@ fn io_reason(e: &std::io::Error) -> String {
 
 /// La nube y el relay contestan, pero el equipo calla al pedirle el canal.
 const DEVICE_SILENT: &str = "el equipo no respondió al abrir el canal. Revisa usuario y contraseña, que el serial sea el suyo y que esté en línea con el P2P activado";
+/// El equipo contestó, pero la nube no había dado el dato con el que descifrarle.
+const UNREADABLE_WITHOUT_SALT: &str = "no se pudo leer la respuesta del equipo: la nube no dio su dato de autenticación";
 /// Contesta a través de la nube: se le da más margen que a ella.
 const CHANNEL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -609,13 +611,15 @@ fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog) -
     require_ok(dh_round_trip(&socket2, &format!("/probe/device/{serial}"), None, &mut cseq, 3)?, "probe/device")?;
 
     let has_creds = !username.is_empty();
+    let mut no_salt = false;
     let randsalt = if has_creds {
         let res = dh_round_trip(&socket2, &format!("/info/device/{serial}"), None, &mut cseq, 3)?;
         let code = res.code;
         let salt = res.body.and_then(|b| b.get("body/Info").cloned()).and_then(|i| device_info_randsalt(&i));
         if salt.is_none() {
-            // Hay equipos sin este dato; si luego no contesta, es la pista.
-            log.warn(format!("P2P {serial}: la nube no dio el dato de autenticación del equipo (info/device {code}); se sigue sin él"));
+            // Hay equipos sin este dato; si luego no se les entiende, es la causa.
+            no_salt = true;
+            log.info(format!("P2P {serial}: la nube no dio el dato de autenticación del equipo (info/device {code}); se sigue sin él"));
         }
         salt.unwrap_or_default()
     } else {
@@ -675,12 +679,15 @@ fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog) -
     let device_laddr = match &key {
         Some(key) => {
             let nonce: u32 = field(&res.body, "body/Nonce")?.parse().map_err(|_| "Nonce del equipo inválido".to_string())?;
-            dec_local_addr(key, nonce, &device_laddr_raw)?
+            dec_local_addr(key, nonce, &device_laddr_raw)
         }
-        None => device_laddr_raw,
+        None => Ok(device_laddr_raw),
     };
     let device: SocketAddr = field(&res.body, "body/PubAddr")?.parse().map_err(|_| "PubAddr del equipo inválido".to_string())?;
-    let device_laddr: SocketAddr = device_laddr.parse().map_err(|_| "LocalAddr del equipo inválido".to_string())?;
+    let device_laddr: SocketAddr = device_laddr
+        .and_then(|a| a.parse().map_err(|_| "LocalAddr del equipo inválido".to_string()))
+        // Sin el dato de la nube la clave sale mal y lo que responde el equipo no se entiende.
+        .map_err(|e| if no_salt { UNREADABLE_WITHOUT_SALT.to_string() } else { e })?;
 
     socket.connect(device).map_err(|e| format!("conectando al equipo: {e}"))?;
     socket2.connect(MAIN_SERVER).map_err(|e| e.to_string())?;
@@ -829,27 +836,41 @@ fn remember_plain(serial: &str, plain: bool) {
     let _ = std::fs::write(plain_file(), set.iter().map(|s| format!("{s}\n")).collect::<String>());
 }
 
-/// Abre el túnel. Si el equipo calla ante el canal autenticado se prueba el clásico, que no
-/// manda la clave (así no se arriesga un bloqueo): el video sigue pidiéndola por el túnel.
+/// Abre el túnel. Si el canal autenticado no funciona se prueba el clásico, que no manda la
+/// clave (así no se arriesga un bloqueo): el video sigue pidiéndola por el túnel.
 fn open_tunnel(serial: &str, username: &str, password: &str, log: &EventLog) -> Result<Tunnel, String> {
-    if plain_devices().lock().unwrap().contains(serial) {
-        let plain = start_tunnel(serial, "", "", log);
-        if plain.is_err() {
-            remember_plain(serial, false);
+    let known = plain_devices().lock().unwrap().contains(serial);
+    let (result, remember) = pick_channel(known, !username.is_empty(), |plain| {
+        if plain != known {
+            let which = if plain { "clásico" } else { "autenticado" };
+            log.info(format!("P2P {serial}: se prueba el canal {which}…"));
         }
-        return plain;
+        let (user, pass) = if plain { ("", "") } else { (username, password) };
+        start_tunnel(serial, user, pass, log).inspect_err(|e| {
+            if plain != known {
+                log.info(format!("P2P {serial}: ese canal tampoco: {e}"));
+            }
+        })
+    });
+    if let Some(plain) = remember {
+        remember_plain(serial, plain);
     }
-    match start_tunnel(serial, username, password, log) {
-        Err(e) if e == DEVICE_SILENT && !username.is_empty() => {
-            log.info(format!("P2P {serial}: el equipo no contestó; se prueba el canal clásico…"));
-            let plain = start_tunnel(serial, "", "", log).map_err(|other| {
-                log.info(format!("P2P {serial}: el canal clásico tampoco: {other}"));
-                e
-            })?;
-            remember_plain(serial, true);
-            Ok(plain)
-        }
-        other => other,
+    result
+}
+
+/// Qué canal usar. `attempt(true)` es el clásico. Primero va el que funcionó la última vez y,
+/// si el fallo apunta a que no es el suyo, el otro. Lo recordado solo cambia cuando el otro
+/// funciona: un corte de red no hace olvidar nada. Devuelve el resultado y qué recordar.
+fn pick_channel<T>(known_plain: bool, has_creds: bool, mut attempt: impl FnMut(bool) -> Result<T, String>) -> (Result<T, String>, Option<bool>) {
+    let first = known_plain || !has_creds;
+    let error = match attempt(first) {
+        Ok(t) => return (Ok(t), None),
+        Err(e) => e,
+    };
+    let try_other = has_creds && (error == DEVICE_SILENT || (!first && error == UNREADABLE_WITHOUT_SALT));
+    match try_other.then(|| attempt(!first)) {
+        Some(Ok(t)) => (Ok(t), Some(!first)),
+        _ => (Err(error), None),
     }
 }
 
@@ -1298,6 +1319,35 @@ mod tests {
         assert_eq!(channel_reply(&socket).err().as_deref(), Some(DEVICE_SILENT));
         let e = ptcp_recv(&socket, "la firma del relay").err().unwrap();
         assert_eq!(e, "esperando la firma del relay: no llegó respuesta a tiempo");
+    }
+
+    #[test]
+    fn the_working_channel_is_remembered_and_a_network_cut_forgets_nothing() {
+        // Equipo antiguo: el autenticado no se entiende y el clásico sí; queda recordado.
+        let old = |plain: bool| if plain { Ok(()) } else { Err(UNREADABLE_WITHOUT_SALT.to_string()) };
+        assert_eq!(pick_channel(false, true, old), (Ok(()), Some(true)));
+        // Ya recordado: va directo al clásico.
+        let mut tried = vec![];
+        let r = pick_channel(true, true, |plain| {
+            tried.push(plain);
+            Ok::<(), String>(())
+        });
+        assert_eq!((r, tried), ((Ok(()), None), vec![true]));
+        // Sin red fallan los dos: no se olvida.
+        let down = |_: bool| Err::<(), _>(DEVICE_SILENT.to_string());
+        assert_eq!(pick_channel(true, true, down), (Err(DEVICE_SILENT.to_string()), None));
+        // El equipo se actualizó y ya solo acepta el autenticado.
+        let updated = |plain: bool| if plain { Err(DEVICE_SILENT.to_string()) } else { Ok(()) };
+        assert_eq!(pick_channel(true, true, updated), (Ok(()), Some(false)));
+        // Otros errores (clave mala con el dato presente) y equipos sin credenciales: un solo intento.
+        for (creds, error) in [(true, "clave"), (false, DEVICE_SILENT)] {
+            let mut n = 0;
+            let r = pick_channel(false, creds, |_| {
+                n += 1;
+                Err::<(), _>(error.to_string())
+            });
+            assert_eq!((r.0, n), (Err(error.to_string()), 1));
+        }
     }
 
     #[test]

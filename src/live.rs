@@ -140,7 +140,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_height(32.0);
             // Con la ventana estrecha, «Vaciar» y «Pantalla completa» se quedan en icono para no solaparse.
-            let tight = ui.available_width() < 900.0;
+            let tight = ui.available_width() < 1040.0;
             widgets::overline(ui, "Rejilla");
             let mut kind = self.store.layout.kind;
             let mut size = self.store.layout.size;
@@ -149,7 +149,7 @@ impl App {
                 (_, n) => n as u8,
             };
             let opts: [(u8, &str, Option<Color32>); 4] = [(2, "2×2", None), (3, "3×3", None), (4, "4×4", None), (5, "1+5", None)];
-            if widgets::segmented(ui, idn("grid-seg"), &mut choice, &opts, false) {
+            if widgets::segmented_keys(ui, idn("grid-seg"), &mut choice, &opts, &["1", "2", "3", "4"], false) {
                 if choice == 5 {
                     kind = LayoutKind::OnePlusFive;
                 } else {
@@ -163,7 +163,7 @@ impl App {
             ui.add_space(8.0);
             self.pager(ui);
             ui.add_space(8.0);
-            let wide = ui.available_width() >= 640.0;
+            let wide = ui.available_width() >= 700.0;
             if wide {
                 ui.label(RichText::new(format!("{here} / {} ocupadas", self.store.layout.per_page())).font(theme::font_small()).color(c::TEXT2));
                 ui.add_space(8.0);
@@ -174,14 +174,20 @@ impl App {
             if widgets::segmented(ui, idn("fit-seg"), &mut fit, &fits, false) {
                 self.store.set_fit(fit);
             }
+            // Una sola tecla recorre las tres opciones.
+            widgets::keycap(ui, "A");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // De derecha a izquierda: cada tecla se añade antes que su botón.
+                widgets::keycap(ui, "K");
                 if widgets::secondary(ui, Some(Icon::Kiosk), if tight { "" } else { "Pantalla completa" }).on_hover_text("Pantalla completa (K)").clicked() {
                     self.kiosk = true;
                     self.toast(ToastKind::Info, "Pantalla completa · Esc para salir", false);
                 }
                 // Solo macOS tiene detector.
                 if used > 0 && cfg!(target_os = "macos") {
-                    let (icon, tip) = if self.grid_detections { (Icon::Eye, "Detección de personas activada  (D)") } else { (Icon::EyeOff, "Detección de personas desactivada  (D)") };
+                    let (icon, tip) = if self.grid_detections { (Icon::Person, "Detección de personas activada  (D)") } else { (Icon::PersonOff, "Detección de personas desactivada  (D)") };
+                    ui.add_space(4.0);
+                    widgets::keycap(ui, "D");
                     if widgets::icon_button(ui, icon, tip).clicked() {
                         self.grid_detections = !self.grid_detections;
                     }
@@ -237,6 +243,7 @@ impl App {
     }
 
     fn sidebar_ui(&mut self, ui: &mut egui::Ui) {
+        self.views_section(ui);
         widgets::overline(ui, "Canales");
         let focus = std::mem::take(&mut self.focus_search);
         let resp = ui.scope(|ui| {
@@ -257,6 +264,7 @@ impl App {
         let mut open_fs: Option<Uuid> = None;
         let mut edit_host: Option<Uuid> = None;
         let mut rescan: Option<Uuid> = None;
+        let mut rename: Option<(Uuid, Uuid, String)> = None;
         let mut shown = 0usize;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 28.0).show(ui, |ui| {
@@ -340,9 +348,14 @@ impl App {
                     let active = all.iter().find(|a| a.id == ch.id);
                     let state = self.channel_state(ch.id);
                     let placed = in_grid.iter().position(|g| *g == ch.id);
-                    let (rr, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click_and_drag());
+                    let (rr, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click_and_drag());
+                    // El puntero sobre el lápiz sigue siendo sobre la fila.
+                    let over = ui.rect_contains_pointer(rr) && !DragAndDrop::has_any_payload(ui.ctx());
+                    if ui.is_rect_visible(rr) {
+                        self.snapshots.load_thumb(ui.ctx(), ch.id);
+                    }
                     let selected = self.selected_slot.and_then(|s| self.store.layout.page_slots().get(s).copied().flatten()) == Some(ch.id);
-                    let h = anim::toggle(ui.ctx(), resp.id.with("hover"), resp.hovered(), anim::INSTANT);
+                    let h = anim::toggle(ui.ctx(), resp.id.with("hover"), over, anim::INSTANT);
                     let s = anim::toggle(ui.ctx(), idn(("row-sel", ch.id)), selected, anim::BASE);
                     if h > 0.0 && !selected {
                         ui.painter().rect_filled(rr, r::MD, c::RAISED.gamma_multiply(h));
@@ -359,12 +372,31 @@ impl App {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                     }
                     widgets::paint_state(ui, Pos2::new(rr.min.x + 28.0, rr.center().y), state, false);
-                    let nm = truncated(ui.painter(), &ch.name, theme::font_body(), if placed.is_some() { c::TEXT } else { c::TEXT2 }, rr.width() - 120.0);
-                    ui.painter().galley(Pos2::new(rr.min.x + 42.0, rr.center().y - nm.size().y / 2.0), nm, c::TEXT);
+                    // Miniatura con la última imagen guardada, si la cámara se ha visto alguna vez.
+                    let thumb = Rect::from_min_size(Pos2::new(rr.min.x + 40.0, rr.center().y - 17.0), Vec2::splat(34.0));
+                    if let Some(tex) = self.snapshots.thumb(ch.id) {
+                        // Cuadrada: se recorta el centro de la imagen en 16:9, sin deformarla.
+                        let (_, uv) = place_video(thumb, 16.0 / 9.0, FitMode::Cover);
+                        ui.painter().add(egui::epaint::RectShape::filled(thumb, r::SM, Color32::WHITE).with_texture(tex.id(), uv));
+                    } else {
+                        ui.painter().rect_filled(thumb, r::SM, c::tint(c::RAISED, 80));
+                        icons::paint(ui.painter(), Icon::Camera, thumb.center(), 14.0, c::TEXT3);
+                    }
+                    let text_x = thumb.max.x + 8.0;
+                    let pen = Rect::from_center_size(Pos2::new(rr.max.x - 16.0, rr.center().y), Vec2::splat(24.0));
+                    let room = if over { pen.min.x - 4.0 } else { rr.max.x - 6.0 } - text_x;
+                    let nm = truncated(ui.painter(), &ch.name, theme::font_body(), if placed.is_some() { c::TEXT } else { c::TEXT2 }, room);
+                    ui.painter().galley(Pos2::new(text_x, rr.center().y - 7.0 - nm.size().y / 2.0), nm, c::TEXT);
                     let chn = format!("CH {:02}", ch.channel_number);
-                    ui.painter().text(Pos2::new(rr.max.x - 8.0, rr.center().y), Align2::RIGHT_CENTER, chn, theme::font_mono_small(), c::TEXT2);
-                    if placed.is_some() {
-                        ui.painter().rect_filled(Rect::from_center_size(Pos2::new(rr.max.x - 52.0, rr.center().y), Vec2::splat(8.0)), 1.0, c::ACCENT);
+                    ui.painter().text(Pos2::new(text_x, rr.center().y + 9.0), Align2::LEFT_CENTER, chn, theme::font_mono_small(), c::TEXT2);
+                    if over {
+                        let pr = ui.interact(pen, idn(("row-pen", ch.id)), Sense::click());
+                        let ph = anim::toggle(ui.ctx(), pr.id.with("hover"), pr.hovered(), anim::INSTANT);
+                        ui.painter().rect_filled(pen, r::MD, c::B_SUBTLE.gamma_multiply(ph));
+                        icons::paint(ui.painter(), Icon::Pen, pen.center(), 14.0, anim::mix(c::TEXT2, c::TEXT, ph));
+                        if pr.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Cambiar nombre").clicked() {
+                            rename = Some((host.id, ch.id, ch.name.clone()));
+                        }
                     }
                     resp.dnd_set_drag_payload(ch.id);
                     let tip = match (&state, placed) {
@@ -375,7 +407,16 @@ impl App {
                         }
                         _ => state.label().to_string(),
                     };
-                    let resp = resp.on_hover_text(tip);
+                    // Sobre la miniatura, la imagen en grande; en el resto de la fila, el estado.
+                    let preview = if ui.rect_contains_pointer(thumb) { self.snapshots.peek(ui.ctx(), ch.id) } else { None };
+                    let resp = match preview {
+                        Some(tex) => resp.on_hover_ui_at_pointer(|ui| {
+                            let (area, _) = ui.allocate_exact_size(Vec2::new(480.0, 270.0), Sense::hover());
+                            ui.painter().add(egui::epaint::RectShape::filled(area, r::SM, Color32::WHITE).with_texture(tex.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))));
+                            ui.label(format!("{} · {tip}", ch.name));
+                        }),
+                        None => resp.on_hover_text(tip),
+                    };
                     if resp.double_clicked() {
                         if placed.is_some() {
                             open_fs = Some(ch.id);
@@ -390,6 +431,10 @@ impl App {
                         }
                         if widgets::ghost(ui, None, "Abrir en pantalla completa").clicked() {
                             open_fs = Some(ch.id);
+                            ui.close();
+                        }
+                        if widgets::ghost(ui, Some(Icon::Pen), "Cambiar nombre…").clicked() {
+                            rename = Some((host.id, ch.id, ch.name.clone()));
                             ui.close();
                         }
                         if widgets::ghost(ui, Some(Icon::Copy), "Copiar URL RTSP (sin clave)").clicked() {
@@ -442,6 +487,9 @@ impl App {
                 self.open_fullscreen(a);
             }
         }
+        if rename.is_some() {
+            self.renaming = rename;
+        }
         if let Some(h) = edit_host {
             let host = self.store.hosts.iter().find(|x| x.id == h).cloned();
             self.open_host_form(host, false);
@@ -471,7 +519,10 @@ impl App {
         let mut reconnect: Option<Uuid> = None;
         let moved_recently = self.last_pointer_move.elapsed() < Duration::from_secs(3);
 
-        for (idx, rect) in rects.iter().enumerate() {
+        // Las vacías se pintan primero: las cámaras que se desplazan pasan por encima.
+        let mut order: Vec<(usize, &Rect)> = rects.iter().enumerate().collect();
+        order.sort_by_key(|(i, _)| slots.get(*i).copied().flatten().is_some());
+        for (idx, rect) in order {
             let ch = slots.get(idx).copied().flatten().and_then(|id| all.iter().find(|c| c.id == id));
             let resp = ui.interact(*rect, idn(("cell", idx)), Sense::click_and_drag());
             let drop_hover = resp.dnd_hover_payload::<Uuid>().is_some();
@@ -480,9 +531,17 @@ impl App {
             let t = anim::toggle(ui.ctx(), idn(("cell-h", idx)), hovered || selected, anim::INSTANT);
             let dragged_here = ch.map(|c| DragAndDrop::payload::<Uuid>(ui.ctx()).map(|p| *p == c.id).unwrap_or(false)).unwrap_or(false);
             let mut btn_rects: Option<(Rect, Rect)> = None;
-            // La cámara se desliza a su sitio al cambiar de disposición o intercambiar celdas.
-            let shown = ch.map_or(*rect, |c| anim::rect(ui.ctx(), idn(("cell-r", c.id)), *rect, anim::BASE));
+            // Celdas y cámaras se deslizan a la vez al cambiar de disposición o intercambiarlas.
+            // La celda que no existía entra fundiéndose; la cámara recién visible sale de su celda.
+            let slot = anim::rect_from(ui.ctx(), idn(("slot-r", idx)), *rect, *rect, anim::BASE);
+            let entering = anim::appear(ui.ctx(), idn(("slot-in", idx)), anim::SLOW);
+            let shown = ch.map_or(slot, |c| anim::rect_from(ui.ctx(), idn(("cell-r", c.id)), slot, *rect, anim::BASE));
+            let opacity = ui.opacity();
+            if ch.is_none() {
+                ui.multiply_opacity(entering);
+            }
             self.paint_cell(ui, shown, ch, drop_hover, t, selected, dragged_here, kiosk && !moved_recently, &mut btn_rects);
+            ui.set_opacity(opacity);
             // Destello al soltar una cámara.
             let flash = ui.ctx().animate_value_with_time(idn(("cell-flash", idx)), 0.0, 0.3);
             if flash > 0.0 {
@@ -612,6 +671,7 @@ impl App {
         let key = |k: egui::Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
         if key(egui::Key::D) {
             self.grid_detections = !self.grid_detections;
+            self.shortcut("D", if self.grid_detections { "Detección de personas activada" } else { "Detección de personas desactivada" });
         }
         if let Some(cur) = self.selected_slot {
             let mut next = cur;
@@ -629,25 +689,33 @@ impl App {
             }
             self.selected_slot = Some(next);
             let id = self.store.layout.page_slots().get(next).copied().flatten();
-            if key(egui::Key::Enter) || key(egui::Key::Space) {
-                if let Some(a) = id.and_then(|id| self.store.all_channels().into_iter().find(|a| a.id == id)) {
+            // La cámara de la celda seleccionada: sin ella, estas teclas no hacen nada.
+            let find = |app: &App| id.and_then(|id| app.store.all_channels().into_iter().find(|a| a.id == id));
+            let enter = key(egui::Key::Enter);
+            if enter || key(egui::Key::Space) {
+                if let Some(a) = find(self) {
+                    self.shortcut(if enter { "Enter" } else { "Espacio" }, format!("Pantalla completa: {}", a.channel_name));
                     self.open_fullscreen(a);
                 }
             }
             if key(egui::Key::Delete) || key(egui::Key::Backspace) {
-                if let Some(id) = id {
-                    self.store.remove_from_grid(id);
+                if let Some(a) = find(self) {
+                    self.store.remove_from_grid(a.id);
+                    self.shortcut("Supr", format!("Quitaste «{}» de la rejilla", a.channel_name));
                 }
             }
             if key(egui::Key::H) {
-                if let Some(a) = id.and_then(|id| self.store.all_channels().into_iter().find(|a| a.id == id)) {
+                if let Some(a) = find(self) {
                     self.store.toggle_quality(a.host_id);
                     self.retry.push(a.id);
+                    let quality = if find(self).is_some_and(|a| a.quality == Quality::Main) { "HD" } else { "SD" };
+                    self.shortcut("H", format!("{}: calidad {quality} en todas sus cámaras", a.host_name));
                 }
             }
             if key(egui::Key::R) {
-                if let Some(id) = id {
-                    self.retry.push(id);
+                if let Some(a) = find(self) {
+                    self.retry.push(a.id);
+                    self.shortcut("R", format!("Reconectando «{}»", a.channel_name));
                 }
             }
         } else if key(egui::Key::ArrowRight) || key(egui::Key::ArrowDown) {
@@ -665,8 +733,9 @@ impl App {
                 icons::paint(&p, Icon::Plus, rect.center() - Vec2::new(0.0, 8.0), 20.0, c::ACCENT);
                 return;
             }
-            p.rect_filled(rect, r::MD, c::tint(c::RAISED, 50));
-            dashed_rect(&p, rect.shrink(0.5), Stroke::new(1.0, anim::mix(c::B_DEFAULT, c::B_STRONG, hover_t)));
+            // Mismo marco que las celdas con cámara: esquinas redondeadas y borde continuo.
+            let border = if selected { Stroke::new(2.0, c::ACCENT) } else { Stroke::new(1.0, anim::mix(c::B_SUBTLE, c::B_STRONG, hover_t)) };
+            p.rect(rect, r::MD, c::tint(c::RAISED, 50), border, StrokeKind::Inside);
             if rect.width() >= 160.0 {
                 icons::paint(&p, Icon::Plus, rect.center() - Vec2::new(0.0, 10.0), 20.0, c::TEXT3);
                 p.text(rect.center() + Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, "Arrastra una cámara aquí", theme::font_small(), c::TEXT2);
@@ -684,7 +753,7 @@ impl App {
         p.rect_filled(rect, r::MD, Color32::BLACK);
         if let Some(tex) = &tex {
             let sz = tex.size_vec2();
-            let (img, uv) = place_video(rect, sz.x / sz.y, self.store.layout.fit);
+            let (img, uv) = place_video(rect, display_aspect(sz.x, sz.y), self.store.layout.fit);
             // El video entra con un fundido y se atenúa suavemente si pierde la señal.
             let fade = anim::appear(ui.ctx(), idn(("cell-v", ch.id)), anim::SLOW);
             let dim = anim::toggle(ui.ctx(), idn(("cell-dim", ch.id)), matches!(status, Status::Failed(_) | Status::Connecting), anim::SLOW);
@@ -850,21 +919,28 @@ impl App {
         let mut switch_to: Option<ActiveChannel> = None;
 
         // Atajos.
+        let mut notice: Option<(&str, String)> = None;
         if !ctx.egui_wants_keyboard_input() {
             let k = |key: egui::Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
             if k(egui::Key::Escape) {
                 close = true;
+                notice = Some(("Esc", "Volviste al mosaico".into()));
             }
             if k(egui::Key::I) {
                 fs.pin_ui = !fs.pin_ui;
+                notice = Some(("I", if fs.pin_ui { "Barra de controles fija" } else { "La barra de controles se oculta sola" }.into()));
             }
-            fs.viewer.keys(ctx);
+            notice = fs.viewer.keys(ctx).or(notice);
             if let Some(i) = all.iter().position(|a| a.id == fs.channel.id).filter(|_| fs.viewer.scale <= 1.0) {
                 if k(egui::Key::ArrowRight) {
-                    switch_to = Some(all[(i + 1) % all.len()].clone());
+                    let next = &all[(i + 1) % all.len()];
+                    notice = Some(("→", format!("Cámara siguiente: {}", next.channel_name)));
+                    switch_to = Some(next.clone());
                 }
                 if k(egui::Key::ArrowLeft) {
-                    switch_to = Some(all[(i + all.len() - 1) % all.len()].clone());
+                    let previous = &all[(i + all.len() - 1) % all.len()];
+                    notice = Some(("←", format!("Cámara anterior: {}", previous.channel_name)));
+                    switch_to = Some(previous.clone());
                 }
             }
         }
@@ -901,7 +977,7 @@ impl App {
                 close = true; // vuelve al mosaico
             }
             // El minimapa va por encima de la barra para no pisarla en ventanas estrechas.
-            let scene = viewer::Scene { id: idn(("fs-img", fs.channel.id)), tex: &tex, aspect: sz.x / sz.y, fit: mode, radius: 0, minimap: (ui_alpha > 0.01).then_some(76.0) };
+            let scene = viewer::Scene { id: idn(("fs-img", fs.channel.id)), tex: &tex, aspect: display_aspect(sz.x, sz.y), fit: mode, radius: 0, minimap: (ui_alpha > 0.01).then_some(76.0) };
             fs.viewer.show(ui, container, &resp, scene);
             // Lo que se ve es todavía la vista previa: se dice en una esquina.
             if preview && !matches!(status, Status::Failed(_)) {
@@ -965,6 +1041,9 @@ impl App {
             fs.viewer.controls(ui);
         });
         let id = fs.channel.id;
+        if let Some((key, text)) = notice {
+            self.shortcut(key, text);
+        }
         if retry {
             self.retry.push(id);
         }

@@ -138,6 +138,9 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.button_padding = egui::vec2(12.0, 5.0);
         style.spacing.interact_size = egui::vec2(28.0, 28.0);
         style.spacing.indent = 20.0;
+        // Sin rebote elástico al pasarse del final: con trackpad, egui retiene el hueco en blanco
+        // mientras cree que los dedos siguen puestos y tarda mucho en volver.
+        style.spacing.scroll.kinetic.rubber_band = false;
         style.spacing.window_margin = egui::Margin::same(24);
         style.spacing.menu_margin = egui::Margin::same(4);
         style.animation_time = 0.12;

@@ -358,12 +358,19 @@ impl App {
     }
 
     /// Pone el inicio o el fin del clip en la posición actual.
-    fn mark_clip(&mut self, start: bool) {
+    /// `false` si no hay grabación donde marcar (y ya se ha avisado).
+    fn mark_clip(&mut self, start: bool) -> bool {
         let blocks = recordings::blocks(self.playback.segments());
         let t = self.playback.position();
         match recordings::mark(&blocks, self.playback.clip, t, start) {
-            Some(clip) => self.playback.clip = Some(clip),
-            None => self.toast(ToastKind::Info, format!("No hay grabación a las {}", clock(t.min(DAY - 1))), false),
+            Some(clip) => {
+                self.playback.clip = Some(clip);
+                true
+            }
+            None => {
+                self.toast(ToastKind::Info, format!("No hay grabación a las {}", clock(t.min(DAY - 1))), false);
+                false
+            }
         }
     }
 
@@ -554,29 +561,36 @@ impl App {
             return;
         }
         // Con zoom, las flechas desplazan en vez de saltar.
-        self.playback.viewer.keys(ctx);
+        if let Some((used, text)) = self.playback.viewer.keys(ctx) {
+            self.shortcut(used, text);
+        }
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         if key(Key::Space) {
             self.toggle_play();
+            self.shortcut("Espacio", if self.playback.playing { "Reproduciendo" } else { "En pausa" });
         }
         if key(Key::ArrowLeft) {
             self.jump(false);
+            self.shortcut("←", format!("Atrás {STEP} s"));
         }
         if key(Key::ArrowRight) {
             self.jump(true);
+            self.shortcut("→", format!("Adelante {STEP} s"));
         }
         if key(Key::ArrowUp) {
             self.playback.zoom_timeline(true);
+            self.shortcut("↑", "Línea de tiempo ampliada");
         }
         if key(Key::ArrowDown) {
             self.playback.zoom_timeline(false);
+            self.shortcut("↓", "Línea de tiempo reducida");
         }
         if !self.playback.segments().is_empty() {
-            if key(Key::I) {
-                self.mark_clip(true);
+            if key(Key::I) && self.mark_clip(true) {
+                self.shortcut("I", "Inicio del recorte marcado");
             }
-            if key(Key::O) {
-                self.mark_clip(false);
+            if key(Key::O) && self.mark_clip(false) {
+                self.shortcut("O", "Fin del recorte marcado");
             }
         }
     }
@@ -588,7 +602,7 @@ impl App {
         let tex = self.playback.texture.as_ref().map(|t| t.1.clone());
         if let Some(tex) = &tex {
             let sz = tex.size_vec2();
-            let scene = viewer::Scene { id: idn(("rec-img", self.playback.channel)), tex, aspect: sz.x / sz.y, fit: self.store.layout.fit, radius: 6, minimap: Some(64.0) };
+            let scene = viewer::Scene { id: idn(("rec-img", self.playback.channel)), tex, aspect: crate::model::display_aspect(sz.x, sz.y), fit: self.store.layout.fit, radius: 6, minimap: Some(64.0) };
             self.playback.viewer.show(ui, rect, &resp, scene);
         }
         let p = &self.playback;

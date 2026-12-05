@@ -85,7 +85,23 @@ pub struct Toast {
     pub repeats: u32,
     /// «Ver eventos»
     pub action_events: bool,
+    /// Tecla pulsada, si el aviso explica un atajo.
+    pub key: Option<String>,
 }
+
+impl Toast {
+    /// Segundos que dura en pantalla.
+    fn life(&self) -> f32 {
+        match self.kind {
+            _ if self.key.is_some() => 2.5,
+            ToastKind::Error => 8.0,
+            _ => 4.0,
+        }
+    }
+}
+
+/// Nombre de la tecla de comandos en este sistema.
+pub const CMD: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
 
 pub struct EventsUi {
     pub open: bool,
@@ -126,6 +142,7 @@ pub struct App {
     pub players: HashMap<(Uuid, Mode), Arc<StreamWorker>>,
     pub textures: HashMap<(Uuid, Mode), (u64, egui::TextureHandle)>,
     pub snapshots: Snapshots,
+    usage: crate::usage::Monitor,
     pub fullscreen: Option<Fullscreen>,
     /// Detección de personas en las celdas de la rejilla; se crea con el primer frame.
     pub grid_detector: Option<PersonDetector>,
@@ -139,6 +156,8 @@ pub struct App {
     pub confirm_delete: Option<Uuid>,
     /// Canal que se está renombrando: (host, canal, texto escrito).
     pub renaming: Option<(Uuid, Uuid, String)>,
+    /// Vista a la que se está poniendo nombre: (la que se renombra, o ninguna si es nueva; texto).
+    pub naming_view: Option<(Option<Uuid>, String)>,
     /// Host cuya ventana de información está abierta.
     pub info_view: Option<Uuid>,
     pub discovery: Option<DiscoveryUi>,
@@ -183,6 +202,7 @@ impl App {
             players: HashMap::new(),
             textures: HashMap::new(),
             snapshots: Snapshots::new(crate::store::data_dir().join("snapshots")),
+            usage: crate::usage::Monitor::spawn(cc.egui_ctx.clone()),
             fullscreen: None,
             grid_detector: None,
             grid_detections: true,
@@ -193,6 +213,7 @@ impl App {
             form: None,
             confirm_delete: None,
             renaming: None,
+            naming_view: None,
             info_view: None,
             discovery: None,
             bg_tx,
@@ -258,7 +279,19 @@ impl App {
             t.shown = Instant::now();
             return;
         }
-        self.toasts.insert(0, Toast { kind, text, shown: Instant::now(), repeats: 1, action_events });
+        self.toasts.insert(0, Toast { kind, text, shown: Instant::now(), repeats: 1, action_events, key: None });
+        self.toasts.truncate(3);
+    }
+
+    /// Dice qué hizo la tecla: quien la pulsó sin querer se entera. Hay un solo aviso de atajo,
+    /// que se actualiza en su sitio.
+    pub fn shortcut(&mut self, key: impl Into<String>, text: impl Into<String>) {
+        let now = Instant::now();
+        let replaced = self.toasts.iter().any(|t| t.key.is_some());
+        self.toasts.retain(|t| t.key.is_none());
+        // Si ya había uno a la vista, no vuelve a entrar.
+        let shown = if replaced { now.checked_sub(Duration::from_secs_f32(anim::BASE)).unwrap_or(now) } else { now };
+        self.toasts.insert(0, Toast { kind: ToastKind::Info, text: text.into(), shown, repeats: 1, action_events: false, key: Some(key.into()) });
         self.toasts.truncate(3);
     }
 
@@ -603,63 +636,81 @@ impl App {
         let consume = |ctx: &egui::Context, m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         if consume(ctx, cmd, Key::Num1) {
             self.tab = Tab::Live;
+            self.shortcut(format!("{CMD}+1"), "Pestaña En vivo");
         }
         if consume(ctx, cmd, Key::Num2) {
             self.tab = Tab::Devices;
             self.fullscreen = None;
+            self.shortcut(format!("{CMD}+2"), "Pestaña Dispositivos");
         }
         if consume(ctx, cmd, Key::Num3) {
             self.tab = Tab::Recordings;
             self.fullscreen = None;
+            self.shortcut(format!("{CMD}+3"), "Pestaña Grabaciones");
         }
         if consume(ctx, cmd, Key::L) {
             self.events.open = true;
             self.events_seen = SystemTime::now();
+            self.shortcut(format!("{CMD}+L"), "Eventos y logs");
         }
         if consume(ctx, cmd, Key::N) {
             self.open_host_form(None, false);
+            self.shortcut(format!("{CMD}+N"), "Añadir host");
+        }
+        // Antes que Cmd+F: `consume_key` ignora un Shift de más y se la quedaría.
+        if consume(ctx, Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
+            self.start_discovery();
+            self.shortcut(format!("{CMD}+Mayús+F"), "Buscar equipos en la red");
         }
         if consume(ctx, cmd, Key::F) {
             self.tab = Tab::Live;
             self.focus_search = true;
-        }
-        if consume(ctx, Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
-            self.start_discovery();
+            self.shortcut(format!("{CMD}+F"), "Buscar canal");
         }
         // Teclas simples: solo si ningún campo de texto tiene el foco y no hay modal.
-        if ctx.egui_wants_keyboard_input() || self.form.is_some() || self.confirm_delete.is_some() || self.renaming.is_some() || self.info_view.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.form.is_some() || self.confirm_delete.is_some() || self.renaming.is_some() || self.naming_view.is_some() || self.info_view.is_some() {
             return;
         }
         if consume(ctx, Modifiers::NONE, Key::Questionmark) || consume(ctx, Modifiers::SHIFT, Key::Slash) {
             self.show_shortcuts = !self.show_shortcuts;
+            self.shortcut("?", if self.show_shortcuts { "Lista de atajos" } else { "Lista de atajos cerrada" });
+        }
+        // El modo de imagen vale donde haya video: rejilla, pantalla completa y grabaciones.
+        if (self.fullscreen.is_some() || self.tab != Tab::Devices) && consume(ctx, Modifiers::NONE, Key::A) {
+            let fit = self.store.layout.fit.next();
+            self.store.set_fit(fit);
+            self.shortcut("A", format!("Imagen: {}", fit.label()));
         }
         if self.tab == Tab::Live && self.fullscreen.is_none() {
-            for (k, kind, n) in [(Key::Num1, LayoutKind::Square, 2), (Key::Num2, LayoutKind::Square, 3), (Key::Num3, LayoutKind::Square, 4), (Key::Num4, LayoutKind::OnePlusFive, 3)] {
+            for (k, key, name, kind, n) in [(Key::Num1, "1", "2×2", LayoutKind::Square, 2), (Key::Num2, "2", "3×3", LayoutKind::Square, 3), (Key::Num3, "3", "4×4", LayoutKind::Square, 4), (Key::Num4, "4", "1+5", LayoutKind::OnePlusFive, 3)] {
                 if consume(ctx, Modifiers::NONE, k) {
                     self.apply_layout(kind, n);
+                    self.shortcut(key, format!("Rejilla {name}"));
                 }
             }
             if consume(ctx, Modifiers::NONE, Key::PageDown) || consume(ctx, cmd, Key::ArrowRight) {
                 self.step_page(true);
+                self.page_notice("Página siguiente");
             }
             if consume(ctx, Modifiers::NONE, Key::PageUp) || consume(ctx, cmd, Key::ArrowLeft) {
                 self.step_page(false);
-            }
-            if consume(ctx, Modifiers::NONE, Key::A) {
-                let fit = self.store.layout.fit.next();
-                self.store.set_fit(fit);
-                self.toast(ToastKind::Info, format!("Imagen: {}", fit.label()), false);
+                self.page_notice("Página anterior");
             }
             if consume(ctx, Modifiers::NONE, Key::K) {
                 self.kiosk = !self.kiosk;
-                if self.kiosk {
-                    self.toast(ToastKind::Info, "Pantalla completa · Esc para salir", false);
-                }
+                self.shortcut("K", if self.kiosk { "Modo kiosco · Esc para salir" } else { "Saliste del modo kiosco" });
             }
             if self.kiosk && consume(ctx, Modifiers::NONE, Key::Escape) {
                 self.kiosk = false;
+                self.shortcut("Esc", "Saliste del modo kiosco");
             }
         }
+    }
+
+    fn page_notice(&mut self, key: &str) {
+        let (page, n) = (self.store.layout.page, self.store.layout.pages());
+        let text = if n > 1 { format!("Página {} de {n}", page + 1) } else { "Solo hay una página".into() };
+        self.shortcut(key, text);
     }
 
     pub fn apply_layout(&mut self, kind: LayoutKind, size: usize) {
@@ -757,6 +808,7 @@ impl eframe::App for App {
             Tab::Recordings => self.recordings_ui(ui),
         }
         self.windows_ui(ctx);
+        self.usage_ui(ctx);
         self.toast_ui(ctx);
         self.test_screenshot(ctx);
     }
@@ -913,8 +965,23 @@ impl App {
         resp
     }
 
+    /// Consumo del programa, siempre en la esquina inferior derecha. No recibe clics: lo que
+    /// quede debajo sigue funcionando.
+    fn usage_ui(&self, ctx: &egui::Context) {
+        let Some(usage) = self.usage.latest() else { return };
+        egui::Area::new(idn("usage"))
+            .anchor(Align2::RIGHT_BOTTOM, [-4.0, -3.0])
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::new().fill(c::PLATE_S).corner_radius(r::SM).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(usage.label()).font(theme::font_mono_small()).color(c::TEXT2)).extend());
+                });
+            });
+    }
+
     fn toast_ui(&mut self, ctx: &egui::Context) {
-        self.toasts.retain(|t| t.shown.elapsed().as_secs_f32() < toast_life(t.kind));
+        self.toasts.retain(|t| t.shown.elapsed().as_secs_f32() < t.life());
         if self.toasts.is_empty() {
             return;
         }
@@ -929,13 +996,13 @@ impl App {
             };
             let age = t.shown.elapsed().as_secs_f32();
             // Entra deslizándose y sale desvaneciéndose.
-            let left = toast_life(t.kind) - age;
+            let left = t.life() - age;
             let alpha = (age / anim::BASE).min(left / anim::BASE).clamp(0.0, 1.0);
             if alpha < 1.0 || left < anim::BASE * 2.0 {
                 ctx.request_repaint();
             }
             // Id por texto: al entrar otro aviso, los anteriores bajan en vez de saltar.
-            let id = idn(("toast", &t.text));
+            let id = if t.key.is_some() { idn("toast-key") } else { idn(("toast", &t.text)) };
             let y = ctx.animate_value_with_time(id.with("y"), 56.0 + i as f32 * 58.0, anim::BASE);
             egui::Area::new(id)
                 .anchor(Align2::CENTER_TOP, [0.0, y + (1.0 - alpha) * -8.0])
@@ -952,8 +1019,12 @@ impl App {
                         .show(ui, |ui| {
                             ui.set_max_width(480.0);
                             ui.horizontal(|ui| {
-                                let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                crate::icons::paint(ui.painter(), icon, ir.center(), 16.0, color);
+                                if let Some(key) = &t.key {
+                                    widgets::keycap(ui, key);
+                                } else {
+                                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                    crate::icons::paint(ui.painter(), icon, ir.center(), 16.0, color);
+                                }
                                 let text = if t.repeats > 1 { format!("{} ×{}", t.text, t.repeats) } else { t.text.clone() };
                                 ui.label(RichText::new(text).font(theme::font_body()).color(c::TEXT));
                                 if t.action_events && widgets::button(ui, widgets::Kind::Ghost, None, "Ver eventos", 22.0).clicked() {
@@ -976,7 +1047,7 @@ impl App {
         if let Some(i) = dismiss {
             // Cerrar a mano salta al inicio del desvanecimiento.
             let t = &mut self.toasts[i];
-            let skip = Duration::from_secs_f32(toast_life(t.kind) - anim::BASE);
+            let skip = Duration::from_secs_f32(t.life() - anim::BASE);
             t.shown = Instant::now().checked_sub(skip).unwrap_or(t.shown);
         }
         if open_events {
@@ -990,6 +1061,7 @@ impl App {
         self.form_modal(ctx);
         self.delete_modal(ctx);
         self.rename_modal(ctx);
+        self.view_name_modal(ctx);
         self.info_modal(ctx);
         self.discovery_window(ctx);
         self.shortcuts_window(ctx);
@@ -1219,14 +1291,6 @@ mod tests {
         // Con la miniatura y el HD de pantalla completa a la vez, la celda es la miniatura.
         players.insert((id, Mode::Tile), ());
         assert_eq!(grid_player(&players, id), Some(Mode::Tile));
-    }
-}
-
-/// Segundos que dura en pantalla cada tipo de aviso.
-fn toast_life(kind: ToastKind) -> f32 {
-    match kind {
-        ToastKind::Error => 8.0,
-        _ => 4.0,
     }
 }
 

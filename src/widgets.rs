@@ -116,10 +116,17 @@ pub fn muted(ui: &mut Ui, text: impl Into<String>) {
 
 /// Selector segmentado; devuelve `true` si cambió la selección. `mini` = alto 18 (SD/HD).
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id: Id, value: &mut T, options: &[(T, &str, Option<Color32>)], mini: bool) -> bool {
+    segmented_keys(ui, id, value, options, &[], mini)
+}
+
+/// Como `segmented`, con la tecla de cada opción junto a su texto (`keys`, en el mismo orden).
+pub fn segmented_keys<T: PartialEq + Copy>(ui: &mut Ui, id: Id, value: &mut T, options: &[(T, &str, Option<Color32>)], keys: &[&str], mini: bool) -> bool {
     let h = if mini { 18.0 } else { 24.0 };
     let font = theme::font_mono_small();
     let pad = if mini { 7.0 } else { 10.0 };
-    let widths: Vec<f32> = options.iter().map(|o| text_width(ui, o.1, &font) + pad * 2.0).collect();
+    // Hueco de la tecla: separación y su recuadro.
+    const KEY: f32 = 20.0;
+    let widths: Vec<f32> = options.iter().enumerate().map(|(i, o)| text_width(ui, o.1, &font) + pad * 2.0 + if i < keys.len() { KEY } else { 0.0 }).collect();
     let total: f32 = widths.iter().sum::<f32>() + 2.0 * (options.len() as f32 - 1.0) + 4.0;
     let (outer, _) = ui.allocate_exact_size(Vec2::new(total, h + 4.0), Sense::hover());
     ui.painter().rect(outer, r::MD, c::PANEL, Stroke::new(1.0, c::B_SUBTLE), StrokeKind::Inside);
@@ -150,7 +157,17 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id: Id, value: &mut T, option
         if resp.hovered() && !selected {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font.clone(), fg);
+        match keys.get(i) {
+            Some(key) => {
+                ui.painter().text(Pos2::new(rect.min.x + pad, rect.center().y), Align2::LEFT_CENTER, label, font.clone(), fg);
+                let cap = Rect::from_center_size(Pos2::new(rect.max.x - pad - 5.0, rect.center().y), Vec2::splat(15.0));
+                ui.painter().rect_stroke(cap, r::SM, Stroke::new(1.0, c::B_STRONG), StrokeKind::Inside);
+                ui.painter().text(cap.center(), Align2::CENTER_CENTER, key, font.clone(), c::TEXT2);
+            }
+            None => {
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font.clone(), fg);
+            }
+        }
         focus_ring(ui, &resp, r::SM);
         if resp.clicked() && !selected {
             *value = *val;

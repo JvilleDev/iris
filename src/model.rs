@@ -191,6 +191,17 @@ pub enum LayoutKind {
     OnePlusFive,
 }
 
+/// Proporción con la que debe verse un frame de `w`×`h`. El HD de algunos DVR Dahua llega con
+/// la mitad del ancho (1440×1616, 1280×1440) y es en realidad 16:9.
+pub fn display_aspect(w: f32, h: f32) -> f32 {
+    let (own, wide) = (w / h, 16.0 / 9.0);
+    if (2.0 * own - wide).abs() < 0.03 {
+        wide
+    } else {
+        own
+    }
+}
+
 /// Cómo se encaja el video en su celda.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FitMode {
@@ -274,6 +285,14 @@ impl GridLayout {
             LayoutKind::OnePlusFive => 6,
         }
     }
+}
+
+/// Una rejilla guardada con nombre: disposición, cámaras de todas las páginas, página y encaje.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedView {
+    pub id: Uuid,
+    pub name: String,
+    pub layout: GridLayout,
 }
 
 /// Canal aplanado listo para reproducir.

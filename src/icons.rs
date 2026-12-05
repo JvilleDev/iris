@@ -30,6 +30,9 @@ pub enum Icon {
     Grip,
     Eye,
     EyeOff,
+    /// Muñequito: detección de personas.
+    Person,
+    PersonOff,
     Play,
     Pause,
     History,
@@ -178,6 +181,16 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, size: f32, color: Color32) {
         Icon::EyeOff => {
             line(&[(2.0, 12.0), (6.0, 7.5), (12.0, 5.5), (18.0, 7.5), (22.0, 12.0), (18.0, 16.5), (12.0, 18.5), (6.0, 16.5), (2.0, 12.0)]);
             line(&[(4.0, 20.0), (20.0, 4.0)]);
+        }
+        Icon::Person | Icon::PersonOff => {
+            circle(12.0, 5.0, 2.8);
+            // Tronco, brazos abiertos y piernas.
+            line(&[(12.0, 8.0), (12.0, 15.0)]);
+            line(&[(6.0, 12.5), (12.0, 10.0), (18.0, 12.5)]);
+            line(&[(7.5, 22.0), (12.0, 15.0), (16.5, 22.0)]);
+            if icon == Icon::PersonOff {
+                line(&[(3.0, 21.0), (21.0, 3.0)]);
+            }
         }
         Icon::Play => closed(&[(8.0, 5.0), (19.0, 12.0), (8.0, 19.0)]),
         Icon::Pause => {

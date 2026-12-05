@@ -145,8 +145,9 @@ fn work(s: &Shared, ctx: &eframe::egui::Context) {
             continue;
         };
         drop(queue);
-        let wide = aspect.and_then(|a| widened(&jpeg, a));
-        let fresh = analyze(wide.as_deref().unwrap_or(&jpeg));
+        let ready = prepared(&jpeg, aspect);
+        let previous = s.detections.lock().unwrap().get(&id).cloned().unwrap_or_default();
+        let fresh = analyze(ready.as_deref().unwrap_or(&jpeg), &previous);
         let mut all = s.detections.lock().unwrap();
         let merged = merge_with_previous(fresh, all.get(&id).map_or(&[], Vec::as_slice));
         all.insert(id, merged);
@@ -156,17 +157,23 @@ fn work(s: &Shared, ctx: &eframe::egui::Context) {
     }
 }
 
-/// Hay DVR que comprimen la imagen en horizontal (p. ej. 960×1080 para un 16:9) y con las
-/// personas así de estrechas Vision no las reconoce: se devuelven a `aspect` antes de analizar.
-/// `None` si el JPEG ya está cerca de esa proporción. Las cajas, normalizadas, no cambian.
-fn widened(jpeg: &[u8], aspect: f32) -> Option<Vec<u8>> {
-    let size = image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg).into_dimensions().ok()?;
-    if size.0 as f32 / size.1 as f32 >= aspect * 0.9 {
+/// Ancho máximo con el que se analiza: el HD se reduce a algo como el SD, que Vision lee bien.
+const MAX_WIDTH: f32 = 960.0;
+
+/// El JPEG tal como conviene analizarlo, o `None` si vale como está. Además de reducir el HD:
+/// hay DVR que comprimen la imagen en horizontal (p. ej. 960×1080 para un 16:9) y con las
+/// personas así de estrechas Vision no las reconoce, así que se devuelven a `aspect`.
+/// Las cajas, normalizadas, no cambian.
+fn prepared(jpeg: &[u8], aspect: Option<f32>) -> Option<Vec<u8>> {
+    let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg).into_dimensions().ok()?;
+    let own = w as f32 / h as f32;
+    let aspect = aspect.filter(|a| own < a * 0.9).unwrap_or_else(|| crate::model::display_aspect(w as f32, h as f32));
+    if aspect == own && w as f32 <= MAX_WIDTH {
         return None;
     }
+    let width = (h as f32 * aspect).min(MAX_WIDTH);
     let img = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).ok()?.into_rgb8();
-    let w = (size.1 as f32 * aspect).min(1920.0);
-    let img = image::imageops::resize(&img, w as u32, (w / aspect) as u32, image::imageops::FilterType::Triangle);
+    let img = image::imageops::resize(&img, width.round() as u32, (width / aspect).round() as u32, image::imageops::FilterType::Triangle);
     let mut out = vec![];
     image::codecs::jpeg::JpegEncoder::new(&mut out).encode_image(&img).ok()?;
     Some(out)
@@ -180,6 +187,15 @@ fn push_unique(out: &mut Vec<Detection>, rect: Rect, confidence: f32) {
     if !nested {
         out.push(Detection { rect, confidence });
     }
+}
+
+/// Confianza mínima para dar por buena una caja de persona. Encontrar a alguien nuevo en un
+/// cuarto ampliado exige más (hay falsos positivos); seguir a quien ya estaba, mucho menos,
+/// para que no se pierda cuando la confianza ronda el umbral o al pasar de SD a HD.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn enough(confidence: f32, whole_image: bool, rect: &Rect, previous: &[Detection]) -> bool {
+    let followed = previous.iter().any(|p| p.rect.overlap(rect) > 0.3);
+    confidence > if whole_image { 0.15 } else if followed { 0.3 } else { 0.65 }
 }
 
 /// Conserva cajas del ciclo anterior no re-detectadas (confianza ×0.85, mínimo 0.3) para que no parpadeen.
@@ -199,7 +215,7 @@ pub fn merge_with_previous(mut fresh: Vec<Detection>, previous: &[Detection]) ->
 /// Detección con Vision (solo macOS).
 #[cfg(target_os = "macos")]
 mod backend {
-    use super::{push_unique, Detection, Rect};
+    use super::{enough, push_unique, Detection, Rect};
     use objc2::rc::autoreleasepool;
     use objc2::rc::Retained;
     use objc2::AnyThread;
@@ -214,16 +230,17 @@ mod backend {
     /// Los valores son exactos en binario: si una región se pasa de 1 por redondeo, Vision rechaza todo.
     const REGIONS: [(f32, f32, f32); 5] = [(0.0, 0.0, 1.0), (0.0, 0.0, 0.625), (0.375, 0.0, 0.625), (0.0, 0.375, 0.625), (0.375, 0.375, 0.625)];
 
-    pub fn analyze(jpeg: &[u8]) -> Vec<Detection> {
-        try_analyze(jpeg).unwrap_or_default()
+    /// `previous`: lo que había en el análisis anterior de la misma cámara.
+    pub fn analyze(jpeg: &[u8], previous: &[Detection]) -> Vec<Detection> {
+        try_analyze(jpeg, previous).unwrap_or_default()
     }
 
     /// `None` si Vision rechaza la petición.
-    pub fn try_analyze(jpeg: &[u8]) -> Option<Vec<Detection>> {
-        autoreleasepool(|_| analyze_inner(jpeg))
+    pub fn try_analyze(jpeg: &[u8], previous: &[Detection]) -> Option<Vec<Detection>> {
+        autoreleasepool(|_| analyze_inner(jpeg, previous))
     }
 
-fn analyze_inner(jpeg: &[u8]) -> Option<Vec<Detection>> {
+fn analyze_inner(jpeg: &[u8], previous: &[Detection]) -> Option<Vec<Detection>> {
     let data = NSData::with_bytes(jpeg);
     let options = NSDictionary::new();
     let handler = VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &data, &options);
@@ -250,12 +267,11 @@ fn analyze_inner(jpeg: &[u8]) -> Option<Vec<Detection>> {
     // Primero la imagen entera y el cuerpo completo: sus cajas ganan a las parciales.
     for (region, _, request) in &humans {
         let Some(results) = (unsafe { request.results() }) else { continue };
-        // En un cuarto ampliado hay más falsos positivos: se exige más.
-        let min = if *region == 0 { 0.15 } else { 0.65 };
         for obs in results.iter() {
             let conf = unsafe { obs.confidence() };
-            if conf > min {
-                push_unique(&mut out, to_rect(unsafe { obs.boundingBox() }), conf);
+            let rect = to_rect(unsafe { obs.boundingBox() });
+            if enough(conf, *region == 0, &rect, previous) {
+                push_unique(&mut out, rect, conf);
             }
         }
     }
@@ -288,7 +304,7 @@ fn to_rect(bb: objc2_foundation::NSRect) -> Rect {
 mod backend {
     use super::Detection;
     pub const AVAILABLE: bool = false;
-    pub fn analyze(_jpeg: &[u8]) -> Vec<Detection> {
+    pub fn analyze(_jpeg: &[u8], _previous: &[Detection]) -> Vec<Detection> {
         vec![]
     }
 }
@@ -305,23 +321,49 @@ mod tests {
         let img = image::RgbImage::from_pixel(320, 240, image::Rgb([30, 60, 90]));
         let mut jpeg = vec![];
         image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&img).unwrap();
-        assert!(analyze(&jpeg).is_empty());
+        assert!(analyze(&jpeg, &[]).is_empty());
         // Vacío porque no hay nadie, no porque Vision haya rechazado la petición.
         #[cfg(target_os = "macos")]
-        assert!(backend::try_analyze(&jpeg).is_some());
+        assert!(backend::try_analyze(&jpeg, &[]).is_some());
     }
 
     #[test]
-    fn squeezed_frames_are_widened_before_analysing() {
+    fn frames_are_widened_and_shrunk_before_analysing() {
         let jpeg = |w, h| {
             let mut out = vec![];
             image::codecs::jpeg::JpegEncoder::new(&mut out).encode_image(&image::RgbImage::new(w, h)).unwrap();
             out
         };
-        let wide = widened(&jpeg(960, 1080), 16.0 / 9.0).unwrap();
-        let img = image::load_from_memory(&wide).unwrap();
-        assert_eq!((img.width(), img.height()), (1920, 1080));
-        assert!(widened(&jpeg(1280, 720), 16.0 / 9.0).is_none());
+        let size = |w, h, aspect| {
+            prepared(&jpeg(w, h), aspect).map(|out| {
+                let img = image::load_from_memory(&out).unwrap();
+                (img.width(), img.height())
+            })
+        };
+        // HD comprimido en horizontal: recupera la proporción y baja de tamaño.
+        assert_eq!(size(1280, 1440, Some(16.0 / 9.0)), Some((960, 540)));
+        assert_eq!(size(1920, 1080, None), Some((960, 540)));
+        // El HD de media anchura se ensancha en cualquier modo de imagen.
+        assert_eq!(size(1440, 1616, None), Some((960, 540)));
+        for (w, h) in [(1440.0, 1616.0), (1280.0, 1440.0), (640.0, 718.0)] {
+            assert_eq!(crate::model::display_aspect(w, h), 16.0 / 9.0);
+        }
+        assert_eq!(crate::model::display_aspect(640.0, 436.0), 640.0 / 436.0);
+        // El SD va tal cual, salvo que haya que ensancharlo.
+        assert_eq!(size(640, 436, None), None);
+        assert_eq!(size(640, 436, Some(16.0 / 9.0)), Some((775, 436)));
+    }
+
+    #[test]
+    fn someone_already_there_needs_less_confidence_to_stay() {
+        let r = Rect { x: 0.4, y: 0.5, w: 0.04, h: 0.19 };
+        let there = [Detection { rect: r, confidence: 0.7 }];
+        assert!(!enough(0.6, false, &r, &[]));
+        assert!(enough(0.66, false, &r, &[]));
+        assert!(enough(0.4, false, &r, &there));
+        assert!(!enough(0.2, false, &r, &there));
+        assert!(!enough(0.4, false, &Rect { x: 0.8, ..r }, &there));
+        assert!(enough(0.2, true, &r, &[]));
     }
 
     #[test]

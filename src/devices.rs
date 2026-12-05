@@ -750,7 +750,7 @@ impl App {
     }
 
     /// Modal del sistema: aparece fundiéndose mientras sube 12 px.
-    fn modal(ctx: &egui::Context, name: &'static str) -> egui::Modal {
+    pub fn modal(ctx: &egui::Context, name: &'static str) -> egui::Modal {
         let id = idn(name);
         let t = anim::appear(ctx, id.with("in"), anim::SLOW);
         let area = egui::Modal::default_area(id).anchor(Align2::CENTER_CENTER, Vec2::new(0.0, 12.0 * (1.0 - t)));

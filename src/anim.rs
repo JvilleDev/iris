@@ -40,9 +40,40 @@ pub fn rect(ctx: &egui::Context, id: Id, to: Rect, secs: f32) -> Rect {
     Rect::from_min_size(min, Vec2::new(v("w", to.width()), v("h", to.height())))
 }
 
+/// Como `rect`, pero lo que no se dibujó en el fotograma anterior sale desde `from` y no desde
+/// donde se quedó la última vez que se vio.
+pub fn rect_from(ctx: &egui::Context, id: Id, from: Rect, to: Rect, secs: f32) -> Rect {
+    let frame = ctx.cumulative_frame_nr();
+    let seen = ctx.data(|d| d.get_temp::<u64>(id)).is_some_and(|last| frame.saturating_sub(last) <= 1);
+    ctx.data_mut(|d| d.insert_temp(id, frame));
+    if !seen {
+        rect(ctx, id, from, 0.0);
+    }
+    rect(ctx, id, to, secs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn something_that_reappears_starts_from_where_it_is_told() {
+        let ctx = egui::Context::default();
+        let at = |x: f32| Rect::from_min_size(egui::pos2(x, 0.0), Vec2::splat(10.0));
+        let frame = |time: f64, draw: Option<(f32, f32)>| {
+            let mut x = None;
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| x = draw.map(|(from, to)| rect_from(ui.ctx(), Id::new("r"), at(from), at(to), 0.2).min.x));
+            out.textures_delta.clear();
+            x
+        };
+        assert!(frame(1.0, Some((0.0, 100.0))).unwrap() < 50.0);
+        assert_eq!(frame(2.0, Some((0.0, 100.0))), Some(100.0));
+        frame(3.0, None);
+        frame(3.1, None);
+        // No vuelve desde 100: sale desde el nuevo origen.
+        assert!(frame(4.0, Some((500.0, 600.0))).unwrap() >= 500.0);
+    }
 
     #[test]
     fn appear_runs_once_and_restarts_after_hiding() {

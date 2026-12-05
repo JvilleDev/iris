@@ -23,7 +23,9 @@ mod store;
 mod stream;
 mod theme;
 mod update;
+mod usage;
 mod viewer;
+mod views;
 mod widgets;
 
 use eframe::egui;

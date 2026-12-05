@@ -27,6 +27,7 @@ pub fn data_dir() -> PathBuf {
 pub struct Store {
     pub hosts: Vec<Host>,
     pub layout: GridLayout,
+    pub views: Vec<SavedView>,
     dir: PathBuf,
     log: EventLog,
 }
@@ -40,7 +41,8 @@ impl Store {
         let hosts = fs::read(dir.join("hosts.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
         let mut layout: GridLayout = fs::read(dir.join("layout.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_else(|| GridLayout::empty(3));
         layout.normalize();
-        Self { hosts, layout, dir, log }
+        let views = fs::read(dir.join("views.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        Self { hosts, layout, views, dir, log }
     }
 
     fn write<T: serde::Serialize>(&self, file: &str, value: &T) {
@@ -141,6 +143,52 @@ impl Store {
 
     pub fn set_fit(&mut self, fit: FitMode) {
         self.layout.fit = fit;
+        self.save_layout();
+    }
+
+    fn save_views(&self) {
+        self.write("views.json", &self.views);
+    }
+
+    /// Guarda la rejilla actual como una vista nueva.
+    pub fn add_view(&mut self, name: &str) {
+        self.views.push(SavedView { id: Uuid::new_v4(), name: name.trim().to_string(), layout: self.layout.clone() });
+        self.save_views();
+    }
+
+    /// Reemplaza lo guardado en la vista por la rejilla actual.
+    pub fn update_view(&mut self, id: Uuid) {
+        let Some(v) = self.views.iter_mut().find(|v| v.id == id) else { return };
+        v.layout = self.layout.clone();
+        self.save_views();
+    }
+
+    pub fn rename_view(&mut self, id: Uuid, name: &str) {
+        let Some(v) = self.views.iter_mut().find(|v| v.id == id) else { return };
+        v.name = name.trim().to_string();
+        self.save_views();
+    }
+
+    pub fn remove_view(&mut self, id: Uuid) {
+        self.views.retain(|v| v.id != id);
+        self.save_views();
+    }
+
+    /// La rejilla que dejaría la vista: las cámaras que ya no existen quedan como celdas libres
+    /// (la vista guardada no se toca, por si el canal vuelve a detectarse).
+    pub fn view_layout(&self, id: Uuid) -> Option<GridLayout> {
+        let mut layout = self.views.iter().find(|v| v.id == id)?.layout.clone();
+        let known: std::collections::HashSet<Uuid> = self.hosts.iter().flat_map(|h| h.channels.iter().map(|c| c.id)).collect();
+        for s in &mut layout.slots {
+            *s = s.filter(|id| known.contains(id));
+        }
+        layout.normalize();
+        Some(layout)
+    }
+
+    pub fn apply_view(&mut self, id: Uuid) {
+        let Some(layout) = self.view_layout(id) else { return };
+        self.layout = layout;
         self.save_layout();
     }
 
@@ -336,6 +384,41 @@ mod tests {
         s.set_info(id, crate::deviceinfo::DeviceInfo { model: "DHI-NVR5216".into(), ..Default::default() });
         assert_eq!(s.hosts[0].known_serial(), Some("AB01234PAJ00000"));
         assert_eq!(s.hosts[0].info.as_ref().unwrap().model, "DHI-NVR5216");
+    }
+
+    #[test]
+    fn a_saved_view_brings_the_grid_back() {
+        let dir = std::env::temp_dir().join(format!("ms-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::load_from(dir.clone(), EventLog::default());
+        let mut h = Host::new("NVR", Brand::Dahua, "10.0.0.5", "554");
+        h.channels = vec![Channel::new("a", 1), Channel::new("b", 2)];
+        let (a, b, host) = (h.channels[0].id, h.channels[1].id, h.id);
+        s.upsert_host(h);
+        s.set_layout(LayoutKind::OnePlusFive, 3);
+        s.place(a, 0);
+        s.place(b, 4);
+        s.add_view(" Entradas ");
+        let saved = s.layout.clone();
+        s.clear_grid();
+        s.set_layout(LayoutKind::Square, 2);
+
+        // Se recuerda al reabrir y devuelve la misma disposición con cada cámara en su sitio.
+        let mut s = Store::load_from(dir, EventLog::default());
+        let view = s.views[0].id;
+        assert_eq!(s.views[0].name, "Entradas");
+        s.apply_view(view);
+        assert_eq!(s.layout, saved);
+
+        // Un canal borrado deja su celda libre.
+        s.remove_channel(host, b);
+        s.apply_view(view);
+        assert_eq!(s.layout.slots.iter().flatten().copied().collect::<Vec<_>>(), [a]);
+
+        s.update_view(view);
+        assert_eq!(s.views[0].layout, s.layout);
+        s.remove_view(view);
+        assert!(s.views.is_empty());
     }
 
     #[test]
