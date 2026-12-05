@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Iris — Propuesta C: Lente en vivo</title>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#12151A"/>
+  <rect x="103" y="103" width="818" height="818" rx="182" fill="none" stroke="#323945" stroke-width="6"/>
+  <!-- Lente: anillo cian, iris grafito, pupila cian y brillo -->
+  <circle cx="500" cy="524" r="236" fill="#1A1E25" stroke="#4FC3F7" stroke-width="60"/>
+  <circle cx="500" cy="524" r="128" fill="#2D333E"/>
+  <circle cx="500" cy="524" r="74" fill="#4FC3F7"/>
+  <circle cx="470" cy="494" r="22" fill="#E8ECF1"/>
+  <!-- Piloto "en vivo" -->
+  <circle cx="764" cy="260" r="62" fill="#3FD68A"/>
+</svg>

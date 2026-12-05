@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Iris Rediseño</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Sala de control: grafito de 5 niveles, un acento cian, estados fijos. Página de una sola columna con mockups a escala. */
+:root{
+  --base:#0B0D10; --panel:#12151A; --raised:#1A1E25; --overlay:#232831; --active:#2D333E;
+  --b-subtle:#232831; --b-default:#323945; --b-strong:#4A5361;
+  --tx:#E8ECF1; --tx2:#A3ADBB; --tx3:#6B7482; --on-accent:#06131A;
+  --accent:#4FC3F7; --accent-h:#7DD3F9; --accent-p:#2FA9E0; --accent-t:rgba(79,195,247,.14);
+  --live:#3FD68A; --conn:#F5B83D; --err:#FF6B6B; --err-solid:#C9353A; --warn:#FF9F45; --detect:#FF5CD6; --nvr:#B79CFF;
+  --plate:rgba(0,0,0,.62); --plate-s:rgba(0,0,0,.8);
+  --sans:'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;margin:0}
+html{background:var(--base)}
+body{background:var(--base);color:var(--tx);font:400 14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--accent)}
+.wrap{max-width:1180px;margin:0 auto;padding:0 20px 96px}
+header.hero{padding:56px 0 32px;border-bottom:1px solid var(--b-subtle);display:grid;gap:16px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600}
+.mono-mark{width:22px;height:22px;background:var(--accent);color:var(--on-accent);font:600 10px/22px var(--mono);text-align:center;clip-path:polygon(0 0,70% 0,100% 30%,100% 100%,0 100%)}
+h1{font-size:34px;line-height:1.15;font-weight:600;text-wrap:balance;max-width:20ch}
+.lead{color:var(--tx2);max-width:68ch;font-size:15px}
+nav.toc{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px}
+nav.toc a{font:500 12px var(--mono);color:var(--tx2);text-decoration:none;padding:4px 0;border-bottom:1px solid transparent}
+nav.toc a:hover{color:var(--tx);border-color:var(--accent)}
+section{padding:48px 0 0}
+h2{font-size:20px;font-weight:600;margin-bottom:4px}
+h2 small{font:500 11px var(--mono);color:var(--tx3);margin-left:8px;letter-spacing:.04em}
+.sub{color:var(--tx2);margin-bottom:20px;max-width:70ch}
+.ov{font:600 11px/14px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--tx2)}
+.mono{font-family:var(--mono)}
+.grid{display:grid;gap:12px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.card{background:var(--raised);border:1px solid var(--b-subtle);border-radius:10px;padding:16px}
+.card h3{font-size:13px;font-weight:600;margin-bottom:10px}
+/* swatches */
+.sw{display:flex;gap:10px;align-items:center;padding:8px 10px;background:var(--raised);border:1px solid var(--b-subtle);border-radius:6px}
+.sw i{width:30px;height:30px;border-radius:5px;border:1px solid rgba(255,255,255,.12);flex:none}
+.sw b{font:500 12px var(--mono);display:block}
+.sw span{font-size:11.5px;color:var(--tx2);line-height:1.3;display:block}
+/* type */
+.type-row{display:grid;grid-template-columns:150px 1fr 120px;gap:12px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--b-subtle)}
+.type-row code{font:400 11px var(--mono);color:var(--tx2)}
+.type-row em{font:400 11px var(--mono);color:var(--tx2);font-style:normal}
+@media(max-width:640px){.type-row{grid-template-columns:1fr}}
+/* controls */
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:6px;font:500 13px var(--sans);color:var(--tx);background:var(--raised);border:1px solid var(--b-default);cursor:pointer}
+.btn:hover{background:var(--overlay);border-color:var(--b-strong)}
+.btn.p{background:var(--accent);color:var(--on-accent);border-color:transparent;padding:0 14px}
+.btn.p:hover{background:var(--accent-h)}
+.btn.g{background:transparent;border-color:transparent;color:var(--tx2)}
+.btn.g:hover{background:var(--raised);color:var(--tx)}
+.btn.d{background:var(--err-solid);border-color:transparent;color:#fff}
+.btn.i{width:28px;padding:0;justify-content:center}
+.btn.sm{height:22px;padding:0 8px;font-size:12px}
+.btn:focus-visible,.tab:focus-visible,.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn[disabled]{opacity:.4;pointer-events:none}
+svg.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg.ic.s{width:14px;height:14px}
+.input{display:flex;align-items:center;gap:8px;height:28px;padding:0 10px;background:var(--raised);border:1px solid var(--b-default);border-radius:6px;color:var(--tx);font:400 13px var(--sans);min-width:0}
+.input.f{border:2px solid var(--accent);background:var(--base);padding:0 9px}
+.input.e{border-color:var(--err)}
+.input .ph{color:var(--tx3)}
+.input.m{font:400 12px var(--mono)}
+.field label{display:block;font-size:12px;color:var(--tx2);margin-bottom:4px}
+.field .msg{font-size:12px;color:var(--err);margin-top:4px}
+.seg{display:inline-flex;background:var(--panel);border:1px solid var(--b-subtle);border-radius:6px;padding:2px;gap:2px}
+.seg button{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:4px;font:500 12px var(--mono);color:var(--tx2);border:1px solid transparent}
+.seg button:hover{color:var(--tx);background:var(--raised)}
+.seg button[aria-pressed=true]{background:var(--active);color:var(--tx);border-color:var(--b-default)}
+.seg.mini button{height:18px;padding:0 7px;font-size:11px}
+.chip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 6px;border-radius:4px;font:500 11px var(--mono);white-space:nowrap}
+.chip.live{background:rgba(63,214,138,.14);color:var(--live)}
+.chip.acc{background:var(--accent-t);color:var(--accent)}
+.chip.det{background:rgba(255,92,214,.10);color:var(--detect)}
+.chip.nvr{background:rgba(183,156,255,.14);color:var(--nvr)}
+.chip.neu{background:var(--active);color:var(--tx2)}
+.chip.plate{background:var(--plate);color:#fff;height:22px;padding:0 8px}
+.fchip{display:inline-flex;gap:6px;align-items:center;height:24px;padding:0 10px;border-radius:999px;border:1px solid var(--b-default);color:var(--tx2);font-size:12px}
+.fchip.on{background:var(--accent-t);border-color:var(--accent);color:var(--tx)}
+.fchip b{font:500 11px var(--mono)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.dot.live{background:var(--live)}
+.dot.conn{border:1.5px solid var(--conn);background:rgba(245,184,61,.4);animation:pulse 1s ease-in-out infinite alternate}
+.dot.err{width:0;height:0;border-radius:0;border-left:4.5px solid transparent;border-right:4.5px solid transparent;border-bottom:9px solid var(--err)}
+.dot.idle{border:1.5px solid var(--tx3)}
+.dot.det{background:var(--detect);box-shadow:0 0 0 3px rgba(255,92,214,.2)}
+@keyframes pulse{from{background:rgba(245,184,61,.4)}to{background:rgba(245,184,61,1)}}
+@media(prefers-reduced-motion:reduce){.dot.conn,.spin,.bar i{animation:none}}
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid rgba(245,184,61,.25);border-top-color:var(--conn);animation:rot .9s linear infinite;display:inline-block}
+.spin.lg{width:22px;height:22px}
+@keyframes rot{to{transform:rotate(360deg)}}
+.bar{height:2px;background:var(--b-subtle);position:relative;overflow:hidden}
+.bar i{position:absolute;top:0;bottom:0;width:30%;background:var(--accent);animation:ind 1.4s ease-in-out infinite}
+@keyframes ind{from{left:-30%}to{left:100%}}
+.kbd{font:500 11px var(--mono);background:var(--active);border:1px solid var(--b-strong);border-radius:4px;padding:1px 5px;color:var(--tx)}
+.spec{width:100%;border-collapse:collapse;font-size:13px}
+.spec th{text-align:left;font:600 11px var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--tx2);padding:8px 10px;border-bottom:1px solid var(--b-default)}
+.spec td{padding:8px 10px;border-bottom:1px solid var(--b-subtle);vertical-align:top}
+.spec td:first-child{font-family:var(--mono);font-size:12px;white-space:nowrap}
+.scroll-x{overflow-x:auto}
+/* app frame */
+.app{border:1px solid var(--b-default);border-radius:12px;overflow:hidden;background:var(--base);box-shadow:0 8px 24px rgba(0,0,0,.55);min-width:0}
+.topbar{height:44px;background:var(--panel);border-bottom:1px solid var(--b-subtle);display:flex;align-items:center;padding:0 16px;gap:14px;position:relative}
+.lights{display:flex;gap:7px;margin-right:6px}.lights i{width:11px;height:11px;border-radius:50%;background:#3a414d}
+.tab{all:unset;cursor:pointer;height:44px;padding:0 12px;display:inline-flex;align-items:center;gap:6px;font:500 13px var(--sans);color:var(--tx2);border-bottom:2px solid transparent;box-sizing:border-box}
+.tab:hover{color:var(--tx)}.tab.on{color:var(--tx);border-bottom-color:var(--accent)}
+.vsep{width:1px;height:20px;background:var(--b-subtle)}
+.spacer{flex:1}
+.badge{font:500 11px var(--mono);background:var(--err-solid);color:#fff;border-radius:999px;padding:0 6px;line-height:16px}
+.body{display:grid;grid-template-columns:240px 1fr;min-height:430px}
+.side{background:var(--panel);border-right:1px solid var(--b-subtle);padding:12px;display:flex;flex-direction:column;gap:8px;font-size:13px}
+.side .grp{display:flex;align-items:center;gap:8px;height:28px;padding:0 6px;border-radius:6px}
+.side .grp:hover{background:var(--raised)}
+.side .ip{font:400 11px var(--mono);color:var(--tx2);padding-left:26px;margin-top:-6px}
+.row{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px 0 22px;border-radius:6px}
+.row:hover{background:var(--raised)}
+.row.sel{background:var(--accent-t);box-shadow:inset 2px 0 var(--accent)}
+.row .ch{margin-left:auto;font:400 11px var(--mono);color:var(--tx2)}
+.row .in{width:8px;height:8px;background:var(--accent);margin-left:6px}
+.stage{padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.gbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.cells{display:grid;gap:8px;flex:1}
+.cell{position:relative;aspect-ratio:16/9;background:#000;border:1px solid var(--b-subtle);border-radius:6px;overflow:hidden;min-width:0}
+.cell.empty{background:rgba(26,30,37,.5);border:1px dashed var(--b-default);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--tx2);font-size:11.5px}
+.cell.drop{background:var(--accent-t);border:2px solid var(--accent);color:var(--accent);font-weight:500}
+.scene{position:absolute;inset:0}
+.s1{background:linear-gradient(180deg,#1b2733 0%,#27384a 46%,#3a4a3a 47%,#2a3326 100%)}
+.s2{background:linear-gradient(120deg,#2a2e38,#171a22 60%),radial-gradient(ellipse at 70% 40%,rgba(255,220,150,.25),transparent 50%)}
+.s3{background:linear-gradient(180deg,#2d2a26 0,#3b362e 55%,#171513 56%,#222 100%)}
+.s4{background:linear-gradient(90deg,#10202b,#1f3a46 40%,#14242e)}
+.s5{background:radial-gradient(ellipse at 30% 60%,#3b4252,#14161c 70%)}
+.s6{background:linear-gradient(180deg,#25303a,#16212a 50%,#352f2a 51%,#1a1714)}
+.scene::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(255,255,255,.025) 0 1px,transparent 1px 3px)}
+.plate{position:absolute;left:8px;bottom:8px;display:flex;align-items:center;gap:6px;height:22px;padding:0 8px;background:var(--plate);border-radius:4px;font:500 12px var(--sans);color:#fff;max-width:70%}
+.plate b{font:500 11px var(--mono);opacity:.7;font-weight:500}
+.plate .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.corner{position:absolute;width:8px;height:8px;border:2px solid rgba(232,236,241,.7)}
+.corner.a{left:3px;top:3px;border-right:0;border-bottom:0}.corner.b{right:3px;top:3px;border-left:0;border-bottom:0}
+.corner.c{left:3px;bottom:3px;border-right:0;border-top:0}.corner.d{right:3px;bottom:3px;border-left:0;border-top:0}
+.tl{position:absolute;left:8px;top:8px;display:flex;gap:4px}.tr{position:absolute;right:8px;top:8px;display:flex;gap:4px}
+.ib{width:24px;height:24px;display:grid;place-items:center;background:var(--plate-s);border-radius:6px;color:#fff}
+.center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;padding:8px}
+.errplate{background:var(--plate-s);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;align-items:center;gap:4px;max-width:90%}
+.errplate b{font-weight:500;font-size:13px}.errplate span{font-size:11.5px;color:var(--tx2)}
+.cell.err{border-color:rgba(255,107,107,.6)}
+/* fullscreen mock */
+.fs{position:relative;aspect-ratio:16/9;background:#000;overflow:hidden}
+.fs .scene{background:linear-gradient(180deg,#1a2430 0,#2c3e50 44%,#46503a 45%,#232a1d 100%)}
+.fs .top{position:absolute;inset:0 0 auto 0;height:80px;background:linear-gradient(rgba(0,0,0,.5),transparent)}
+.head{position:absolute;left:20px;top:20px;background:var(--plate-s);border-radius:10px;padding:10px 12px;min-width:240px}
+.head .l1{display:flex;align-items:center;gap:8px;font-weight:600;font-size:18px}.head .l1 b{font:400 12px var(--mono);opacity:.7;margin-left:auto;padding-left:16px}
+.head .l2{font-size:12px;color:var(--tx2);margin-top:2px}.head .l2 span{font-family:var(--mono)}
+.chips{position:absolute;left:300px;top:22px;display:flex;gap:6px}
+.acts{position:absolute;right:20px;top:20px;display:flex;gap:8px}
+.acts .ib{width:32px;height:32px}
+.zoom{position:absolute;right:20px;bottom:20px;display:flex;align-items:center;background:var(--plate-s);border-radius:8px;height:32px;gap:2px;padding:0 6px;font:500 12px var(--mono)}
+.zoom span{width:48px;text-align:center}.zoom .ib{background:none;width:24px}
+.mini{position:absolute;left:20px;bottom:20px;width:170px;aspect-ratio:16/9;border:1px solid rgba(255,255,255,.4);border-radius:4px;background:#000;padding:2px}
+.mini .scene{position:absolute;inset:2px;background:linear-gradient(180deg,#1a2430 0,#2c3e50 44%,#46503a 45%,#232a1d 100%)}
+.mini i{position:absolute;left:46%;top:30%;width:26%;height:36%;border:1.5px solid var(--accent);background:rgba(255,255,255,.15);border-radius:3px}
+.det-box{position:absolute;border:2px solid var(--detect);background:rgba(255,92,214,.08);border-radius:4px}
+.det-box::before,.det-box::after{content:"";position:absolute;width:10px;height:10px;border:3px solid var(--detect)}
+.det-box::before{left:-2px;top:-2px;border-right:0;border-bottom:0}.det-box::after{right:-2px;bottom:-2px;border-left:0;border-top:0}
+.det-box span{position:absolute;left:-2px;top:-21px;background:var(--detect);color:#1A0616;font:500 11px/19px var(--mono);padding:0 6px;border-radius:4px;white-space:nowrap}
+.person{position:absolute;background:#0c0f14;border-radius:40% 40% 20% 20%}
+/* devices */
+.dev{padding:16px;display:grid;gap:12px;max-width:760px}
+.hcard{background:var(--raised);border:1px solid var(--b-subtle);border-radius:10px;padding:16px}
+.hcard:hover{border-color:var(--b-default)}
+.hhead{display:flex;gap:12px;align-items:flex-start}
+.hico{width:32px;height:32px;border-radius:6px;background:var(--overlay);display:grid;place-items:center;color:var(--tx2);flex:none}
+.hname{font-size:16px;font-weight:600;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.hmeta{font-size:12px;color:var(--tx2);margin-top:2px}.hmeta span{font-family:var(--mono);color:var(--tx)}
+.chs{margin-top:12px;padding-top:12px;border-top:1px solid var(--b-subtle);display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:2px}
+.chs div{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:6px;font-size:13px}
+.chs div:hover{background:var(--overlay)}.chs b{font:400 11px var(--mono);color:var(--tx2);margin-left:auto}
+.skel{height:12px;border-radius:4px;background:var(--overlay);animation:sk 1.2s ease-in-out infinite alternate}
+@keyframes sk{from{opacity:.6}to{opacity:1}}
+/* modals */
+.stagebg{background:rgba(11,13,16,.72);border-radius:12px;padding:28px 16px;display:grid;place-items:center;border:1px solid var(--b-subtle);background-image:linear-gradient(rgba(11,13,16,.72),rgba(11,13,16,.72)),repeating-linear-gradient(45deg,#12151A 0 12px,#0f1217 12px 24px)}
+.modal{background:var(--overlay);border:1px solid var(--b-default);border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.55);padding:24px;width:100%;max-width:480px;display:grid;gap:14px}
+.mh{display:flex;align-items:center;justify-content:space-between;font-size:16px;font-weight:600}
+.mf{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
+.two{display:grid;grid-template-columns:1fr 112px;gap:10px}.two.eq{grid-template-columns:1fr 1fr}
+.win{background:var(--overlay);border:1px solid var(--b-default);border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.55);overflow:hidden;width:100%;max-width:700px}
+.win .wh{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--b-subtle);font-weight:600}
+.drow{display:flex;align-items:center;gap:12px;height:44px;padding:0 12px;border-bottom:1px solid var(--b-subtle)}
+.drow:hover{background:var(--active)}.drow .n{font-weight:500;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.drow .ipp{font:400 12px var(--mono);width:150px;flex:none}.drow .x{font-size:12px;color:var(--tx2);width:60px;flex:none}
+.lrow{display:flex;gap:10px;align-items:center;height:24px;padding:0 16px;font-size:13px}
+.lrow .t{font:400 12px var(--mono);color:var(--tx2)}.lrow .lv{font:500 11px var(--mono);width:64px;display:inline-flex;gap:5px;align-items:center}
+.lrow.er{background:rgba(255,107,107,.1)}
+.toast{display:flex;gap:10px;align-items:center;background:var(--overlay);border:1px solid var(--b-default);border-left:3px solid var(--err);border-radius:10px;padding:10px 12px;box-shadow:0 2px 8px rgba(0,0,0,.4);max-width:420px;font-size:13px}
+.toast.w{border-left-color:var(--warn)}.toast.o{border-left-color:var(--live)}.toast.i{border-left-color:var(--accent)}
+.menu{background:var(--overlay);border:1px solid var(--b-default);border-radius:10px;box-shadow:0 2px 8px rgba(0,0,0,.4);padding:4px;min-width:240px;display:inline-block}
+.mi{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:6px;font-size:13px}.mi:hover{background:var(--active)}
+.mi b{margin-left:auto;font:400 11px var(--mono);color:var(--tx2)}.mi.dn{color:var(--err)}
+.mdiv{height:1px;background:var(--b-subtle);margin:4px 0}
+.empty-s{display:grid;place-items:center;text-align:center;gap:10px;padding:56px 16px}
+.empty-s h4{font-size:20px;font-weight:600}.empty-s p{color:var(--tx2);max-width:44ch}
+.l15{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);gap:4px;aspect-ratio:16/9}
+.l15 .cell{aspect-ratio:auto}.l15 .big{grid-column:1/3;grid-row:1/3}
+.ghost{position:relative;display:inline-flex;gap:8px;align-items:center;background:var(--overlay);border:1px solid var(--accent);border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.4);padding:0 12px;height:36px;font-size:13px}
+.ghost .th{width:40px;height:22px;border-radius:2px}
+.shots{display:grid;gap:20px}
+.sr{display:grid;grid-template-columns:1fr;gap:12px}
+.cap{font:500 11px var(--mono);color:var(--tx2);margin:0 0 8px;letter-spacing:.03em}
+@media(max-width:760px){.body{grid-template-columns:1fr}.side{display:none}.chips{display:none}.head{min-width:0;left:10px;top:10px}.acts{right:10px;top:10px}.zoom{right:10px;bottom:10px}.mini{display:none}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-cam" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/></symbol>
+    <symbol id="i-hdd" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="i-bc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 000 8.4M16.2 7.8a6 6 0 010 8.4M4.9 4.9a10 10 0 000 14.2M19.1 4.9a10 10 0 010 14.2"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0119 0M5.5 12.5a9.5 9.5 0 0113 0M8.5 16a5 5 0 017 0M12 19.5h.01"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-4L16.5 4.5a2 2 0 013 3L8 19z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+    <symbol id="i-exp" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></symbol>
+    <symbol id="i-zin" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2M11 8v6M8 11h6"/></symbol>
+    <symbol id="i-rst" viewBox="0 0 24 24"><path d="M4 12a8 8 0 108-8H8M8 1l-3 3 3 3"/></symbol>
+    <symbol id="i-car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-cr" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+    <symbol id="i-chk" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-kiosk" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M10 8.5l4 2.5-4 2.5zM8 21h8"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></symbol>
+    <symbol id="i-ref" viewBox="0 0 24 24"><path d="M20 12a8 8 0 11-3-6.2M20 4v5h-5"/></symbol>
+    <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="6" r="2.5"/><path d="M12 9v6M8 11l4 1 4-1M10 21l2-6 2 6"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><path d="M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01" stroke-width="2.4"/></symbol>
+  </defs>
+</svg>
+
+<div class="wrap">
+<header class="hero">
+  <div class="brand"><span class="mono-mark">IR</span> Iris</div>
+  <h1>Rediseño «Sala de control»</h1>
+  <p class="lead">Un visor de videovigilancia pensado para quedarse abierto horas en un segundo monitor. Superficies grafito, un único acento cian, estados con color y forma, y el video como única fuente de color abundante. Todo es realizable en egui 0.37 (macOS y Windows).</p>
+  <nav class="toc" aria-label="Secciones">
+    <a href="#principios">principios</a><a href="#color">color</a><a href="#tipografia">tipografía</a><a href="#medidas">medidas</a><a href="#componentes">componentes</a><a href="#envivo">en vivo</a><a href="#celdas">celdas</a><a href="#completa">pantalla completa</a><a href="#dispositivos">dispositivos</a><a href="#modales">modales</a><a href="#overlays">overlays</a><a href="#atajos">atajos</a><a href="#egui">egui</a>
+  </nav>
+</header>
+
+<section id="principios">
+  <h2>Principios <small>01</small></h2>
+  <p class="sub">Siete reglas que ordenan cada decisión posterior.</p>
+  <div class="grid g3">
+    <div class="card"><h3>El video manda</h3><p class="sub" style="margin:0">La rejilla ocupa al menos el 75 % de la ventana a 1440×900. Los cromos sobre video son translúcidos y se ocultan en kiosco.</p></div>
+    <div class="card"><h3>Estado legible a 3 metros</h3><p class="sub" style="margin:0">Color y forma y texto: punto sólido, anillo pulsante, triángulo. Nunca solo color.</p></div>
+    <div class="card"><h3>Calma por defecto</h3><p class="sub" style="margin:0">Rojo y magenta están reservados: si aparecen, significan algo. Sin degradados ni brillos en la interfaz.</p></div>
+    <div class="card"><h3>Densidad de herramienta</h3><p class="sub" style="margin:0">Controles de 28 px, espaciado base 4. Se prioriza ver más cámaras sobre márgenes generosos.</p></div>
+    <div class="card"><h3>Directo al gesto</h3><p class="sub" style="margin:0">Arrastrar, doble clic y rueda son de primera clase, y cada gesto tiene su atajo de teclado.</p></div>
+    <div class="card"><h3>Datos como máquina</h3><p class="sub" style="margin:0">IPs, puertos, resoluciones y horas en IBM Plex Mono con cifras tabulares.</p></div>
+  </div>
+</section>
+
+<section id="color">
+  <h2>Color <small>TOKENS</small></h2>
+  <p class="sub">Contrastes calculados sobre base, panel, raised y overlay. Todo el texto informativo pasa AA.</p>
+  <p class="ov" style="margin-bottom:8px">Superficies y bordes</p>
+  <div class="grid g3" style="margin-bottom:20px">
+    <div class="sw"><i style="background:#0B0D10"></i><div><b>bg.base #0B0D10</b><span>Ventana, pozo de rejilla</span></div></div>
+    <div class="sw"><i style="background:#12151A"></i><div><b>bg.panel #12151A</b><span>Barra superior, sidebar</span></div></div>
+    <div class="sw"><i style="background:#1A1E25"></i><div><b>bg.raised #1A1E25</b><span>Tarjetas, inputs, celdas vacías</span></div></div>
+    <div class="sw"><i style="background:#232831"></i><div><b>bg.overlay #232831</b><span>Modales, menús, tooltips</span></div></div>
+    <div class="sw"><i style="background:#2D333E"></i><div><b>bg.active #2D333E</b><span>Selección, pulsado</span></div></div>
+    <div class="sw"><i style="background:#323945"></i><div><b>border.default #323945</b><span>Inputs, botones, modales · subtle #232831 · strong #4A5361</span></div></div>
+  </div>
+  <p class="ov" style="margin-bottom:8px">Texto</p>
+  <div class="grid g3" style="margin-bottom:20px">
+    <div class="sw"><i style="background:#E8ECF1"></i><div><b>text.primary #E8ECF1</b><span>16.4 / 15.4 / 14.1 / 12.5 · AAA</span></div></div>
+    <div class="sw"><i style="background:#A3ADBB"></i><div><b>text.secondary #A3ADBB</b><span>8.6 / 8.1 / 7.4 / 6.5 · AAA</span></div></div>
+    <div class="sw"><i style="background:#6B7482"></i><div><b>text.disabled #6B7482</b><span>4.1 a 3.1 · solo deshabilitado</span></div></div>
+  </div>
+  <p class="ov" style="margin-bottom:8px">Acento y estados</p>
+  <div class="grid g3">
+    <div class="sw"><i style="background:#4FC3F7"></i><div><b>accent #4FC3F7</b><span>9.7 / 9.1 / 8.3 / 7.4 · primario, foco, selección</span></div></div>
+    <div class="sw"><i style="background:#3FD68A"></i><div><b>live #3FD68A</b><span>10.4 / 9.8 / 8.9 / 7.9 · en vivo, HD</span></div></div>
+    <div class="sw"><i style="background:#F5B83D"></i><div><b>connecting #F5B83D</b><span>10.9 / 10.3 / 9.4 / 8.3 · conectando</span></div></div>
+    <div class="sw"><i style="background:#FF6B6B"></i><div><b>error #FF6B6B</b><span>7.0 / 6.6 / 6.0 / 5.3 · fallo, validación</span></div></div>
+    <div class="sw"><i style="background:#C9353A"></i><div><b>error.solid #C9353A</b><span>5.2 con blanco · botón destructivo</span></div></div>
+    <div class="sw"><i style="background:#FF9F45"></i><div><b>warning #FF9F45</b><span>9.5 / 9.0 / 8.2 / 7.3 · avisos</span></div></div>
+    <div class="sw"><i style="background:#FF5CD6"></i><div><b>detect #FF5CD6</b><span>7.2 / 6.8 / 6.2 / 5.5 · personas</span></div></div>
+    <div class="sw"><i style="background:#B79CFF"></i><div><b>nvr #B79CFF</b><span>8.5 / 8.0 / 7.3 / 6.5 · categoría NVR</span></div></div>
+    <div class="sw"><i style="background:rgba(0,0,0,.62)"></i><div><b>video.plate α 62 %</b><span>Placas sobre video · strong α 80 %</span></div></div>
+  </div>
+</section>
+
+<section id="tipografia">
+  <h2>Tipografía <small>IBM PLEX · OFL</small></h2>
+  <p class="sub">Plex Sans para interfaz, Plex Mono para todo dato técnico. Cada peso es una familia nombrada en egui.</p>
+  <div class="card" style="padding:4px 16px">
+    <div class="type-row"><code>type.display</code><span style="font:600 20px/26px var(--sans)">Aún no hay cámaras conectadas</span><em>Plex SemiBold 20/26</em></div>
+    <div class="type-row"><code>type.title</code><span style="font:600 16px/22px var(--sans)">NVR Oficina</span><em>Plex SemiBold 16/22</em></div>
+    <div class="type-row"><code>type.body</code><span style="font:400 13px/18px var(--sans)">Se quitarán sus 8 canales de la rejilla</span><em>Plex Regular 13/18</em></div>
+    <div class="type-row"><code>type.body.strong</code><span style="font:500 13px/18px var(--sans)">Entrada principal</span><em>Plex Medium 13/18</em></div>
+    <div class="type-row"><code>type.small</code><span style="font:400 12px/16px var(--sans);color:var(--tx2)">Calidad en rejilla: SD consume menos ancho de banda</span><em>Plex Regular 12/16</em></div>
+    <div class="type-row"><code>type.overline</code><span class="ov">Canales · Rejilla · Conexión</span><em>SemiBold 11/14 +0.6</em></div>
+    <div class="type-row"><code>type.video</code><span style="font:500 12px/16px var(--sans)">Entrada &nbsp;<span class="mono" style="opacity:.7">CH 01</span></span><em>Plex Medium 12/16</em></div>
+    <div class="type-row"><code>type.mono</code><span style="font:400 12px/16px var(--mono)">192.168.1.40:554 · 1920×1080 · 15 fps</span><em>Plex Mono 12/16</em></div>
+    <div class="type-row" style="border:0"><code>type.mono.small</code><span style="font:500 11px/14px var(--mono)">HD 2560×1440 · 2.5× · CH 03</span><em>Plex Mono Medium 11/14</em></div>
+  </div>
+</section>
+
+<section id="medidas">
+  <h2>Espaciado, radios, elevación <small>BASE 4</small></h2>
+  <p class="sub">Controles de 28 px (32 en modales y primarios de formulario), barra superior de 44.</p>
+  <div class="grid g2">
+    <div class="card scroll-x"><h3>Espaciado</h3>
+      <table class="spec"><tr><th>Token</th><th>px</th><th>Uso</th></tr>
+      <tr><td>sp.1</td><td>4</td><td>Interior de chips, gap mínimo</td></tr>
+      <tr><td>sp.2</td><td>8</td><td>item_spacing, padding de placas</td></tr>
+      <tr><td>sp.3</td><td>12</td><td>Padding de botones</td></tr>
+      <tr><td>sp.4</td><td>16</td><td>Padding de paneles</td></tr>
+      <tr><td>sp.5</td><td>20</td><td>Margen de overlays</td></tr>
+      <tr><td>sp.6</td><td>24</td><td>Padding de modales</td></tr></table></div>
+    <div class="card"><h3>Radios y elevación</h3>
+      <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-bottom:16px">
+        <div><div style="width:54px;height:36px;background:var(--active);border-radius:3px"></div><p class="mono" style="font-size:11px;color:var(--tx2);margin-top:4px">xs 3</p></div>
+        <div><div style="width:54px;height:36px;background:var(--active);border-radius:4px"></div><p class="mono" style="font-size:11px;color:var(--tx2);margin-top:4px">sm 4</p></div>
+        <div><div style="width:54px;height:36px;background:var(--active);border-radius:6px"></div><p class="mono" style="font-size:11px;color:var(--tx2);margin-top:4px">md 6</p></div>
+        <div><div style="width:54px;height:36px;background:var(--active);border-radius:10px"></div><p class="mono" style="font-size:11px;color:var(--tx2);margin-top:4px">lg 10</p></div>
+        <div><div style="width:54px;height:36px;background:var(--active);border-radius:14px"></div><p class="mono" style="font-size:11px;color:var(--tx2);margin-top:4px">xl 14</p></div>
+      </div>
+      <p class="sub" style="margin:0"><b style="color:var(--tx)">elev.0</b> sin sombra en paneles, tarjetas y celdas. <b style="color:var(--tx)">elev.1</b> 0 2 8 α40 en menús y toasts. <b style="color:var(--tx)">elev.2</b> 0 8 24 α55 en modales.</p></div>
+  </div>
+</section>
+
+<section id="componentes">
+  <h2>Componentes <small>ESTADOS</small></h2>
+  <p class="sub">Cada uno es una función en <span class="mono">theme.rs</span> que devuelve un <span class="mono">Response</span>. Foco: anillo de 2 px en acento.</p>
+  <div class="grid g2">
+    <div class="card"><h3>Botones</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <button class="btn p"><svg class="ic"><use href="#i-plus"/></svg>Añadir host</button>
+        <button class="btn"><svg class="ic"><use href="#i-wifi"/></svg>Escanear red</button>
+        <button class="btn g">Cancelar</button>
+        <button class="btn d">Borrar host</button>
+        <button class="btn" disabled>Deshabilitado</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn g i" aria-label="Editar"><svg class="ic"><use href="#i-pen"/></svg></button>
+        <button class="btn g i" aria-label="Borrar"><svg class="ic"><use href="#i-trash"/></svg></button>
+        <button class="btn sm">Añadir</button>
+        <button class="btn sm"><svg class="ic s"><use href="#i-ref"/></svg>Reintentar</button>
+      </div></div>
+    <div class="card"><h3>Inputs</h3>
+      <div class="grid" style="gap:10px">
+        <div class="input"><svg class="ic" style="color:var(--tx2)"><use href="#i-search"/></svg><span class="ph">Buscar canal o host</span></div>
+        <div class="input f m">192.168.1.4<span style="width:2px;height:14px;background:var(--accent)"></span></div>
+        <div class="field"><div class="input e m">192.168.1.999</div><div class="msg">IP o host no válido</div></div>
+      </div></div>
+    <div class="card"><h3>Selector segmentado</h3>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+        <div class="seg" role="group" aria-label="Disposición"><button aria-pressed="false">2×2</button><button aria-pressed="true">3×3</button><button aria-pressed="false">4×4</button><button aria-pressed="false">1+5</button></div>
+        <div class="seg mini" role="group" aria-label="Calidad"><button aria-pressed="false">SD</button><button aria-pressed="true" style="color:var(--live)">HD</button></div>
+      </div></div>
+    <div class="card"><h3>Chips</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <span class="chip live">HD 1920×1080</span><span class="chip acc">2.5×</span>
+        <span class="chip det"><svg class="ic s"><use href="#i-person"/></svg>2</span>
+        <span class="chip nvr">NVR</span><span class="chip neu">Cámara</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><span class="fchip on">Errores <b>3</b></span><span class="fchip">Avisos <b>5</b></span><span class="fchip">Info <b>40</b></span></div></div>
+    <div class="card"><h3>Indicador de estado</h3>
+      <div class="grid" style="gap:8px;font-size:12px">
+        <div style="display:flex;gap:8px;align-items:center"><span class="dot live"></span>En vivo</div>
+        <div style="display:flex;gap:8px;align-items:center"><span class="dot conn"></span><span style="color:var(--conn)">Conectando…</span></div>
+        <div style="display:flex;gap:8px;align-items:center"><span class="dot err"></span><span style="color:var(--err)">Error: timeout de RTSP</span></div>
+        <div style="display:flex;gap:8px;align-items:center"><span class="dot idle"></span><span style="color:var(--tx2)">Inactivo</span></div>
+        <div style="display:flex;gap:8px;align-items:center"><span class="dot det"></span><span style="color:var(--detect)">Personas detectadas</span></div>
+      </div></div>
+    <div class="card"><h3>Carga y atajos</h3>
+      <div style="display:flex;gap:16px;align-items:center;margin-bottom:12px"><span class="spin"></span><span class="spin lg"></span><span style="font-size:12px;color:var(--tx2)">Spinner 270°</span></div>
+      <div class="bar" style="margin-bottom:12px"><i></i></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="kbd">Cmd</span><span class="kbd">B</span><span class="kbd">Esc</span><span class="kbd">K</span></div></div>
+  </div>
+</section>
+
+<section id="envivo">
+  <h2>En vivo <small>PANTALLA PRINCIPAL</small></h2>
+  <p class="sub">Sidebar de 280 px con búsqueda, grupos por host y estado por canal; rejilla sin scroll con proporción 16:9 y selector de disposición.</p>
+  <div class="app" aria-label="Mockup de la pantalla En vivo">
+    <div class="topbar">
+      <div class="lights"><i></i><i></i><i></i></div>
+      <span class="brand" style="gap:8px;font-size:14px"><span class="mono-mark" style="width:20px;height:20px;line-height:20px">IR</span>Iris</span>
+      <span class="vsep"></span>
+      <button class="tab on"><svg class="ic"><use href="#i-cam"/></svg>En vivo</button>
+      <button class="tab"><svg class="ic"><use href="#i-hdd"/></svg>Dispositivos</button>
+      <span class="spacer"></span>
+      <span style="display:flex;gap:6px;align-items:center;font-size:12px;color:var(--tx2)"><svg class="ic" style="color:var(--conn)"><use href="#i-bc"/></svg><span class="mono" style="color:var(--tx)">7/9</span> flujos</span>
+      <button class="btn g"><svg class="ic"><use href="#i-list"/></svg><span class="badge">3</span></button>
+    </div>
+    <div class="body">
+      <aside class="side">
+        <div style="display:flex;justify-content:space-between;align-items:center"><span class="ov">Canales</span><svg class="ic" style="color:var(--tx2)"><use href="#i-search"/></svg></div>
+        <div class="input" style="height:32px"><svg class="ic" style="color:var(--tx2)"><use href="#i-search"/></svg><span class="ph">Buscar canal o host</span></div>
+        <div class="grp"><svg class="ic s"><use href="#i-car"/></svg><svg class="ic"><use href="#i-hdd"/></svg><b style="font-weight:500">NVR Oficina</b><span class="seg mini" style="margin-left:auto"><button aria-pressed="true">SD</button><button aria-pressed="false">HD</button></span></div>
+        <div class="ip">192.168.1.40:554</div>
+        <div class="row"><svg class="ic s" style="color:var(--tx3)"><use href="#i-grip"/></svg><span class="dot live"></span>Entrada<span class="in"></span><span class="ch">CH 01</span></div>
+        <div class="row sel"><span class="dot live" style="margin-left:18px"></span>Patio<span class="in"></span><span class="ch">CH 02</span></div>
+        <div class="row"><span class="dot conn" style="margin-left:18px"></span>Garaje<span class="in"></span><span class="ch">CH 03</span></div>
+        <div class="row"><span class="dot err" style="margin-left:18px"></span>Muelle<span class="in"></span><span class="ch">CH 04</span></div>
+        <div class="row"><span class="dot idle" style="margin-left:18px"></span><span style="color:var(--tx2)">Pasillo</span><span class="ch">CH 05</span></div>
+        <div class="grp"><svg class="ic s"><use href="#i-cr"/></svg><svg class="ic"><use href="#i-cam"/></svg><b style="font-weight:500">Cámara puerta</b><span class="ch mono" style="margin-left:auto;font-size:11px;color:var(--tx2)">1</span></div>
+        <span class="spacer"></span>
+        <div style="border-top:1px solid var(--b-subtle);padding-top:10px;font-size:12px;color:var(--tx2)">12 canales · 6 en rejilla</div>
+      </aside>
+      <div class="stage">
+        <div class="gbar"><span class="ov">Rejilla</span>
+          <div class="seg"><button aria-pressed="false">2×2</button><button aria-pressed="true">3×3</button><button aria-pressed="false">4×4</button><button aria-pressed="false">1+5</button></div>
+          <span style="font-size:12px;color:var(--tx2)">6 / 9 ocupadas</span><span class="spacer"></span>
+          <button class="btn"><svg class="ic"><use href="#i-kiosk"/></svg>Kiosco</button></div>
+        <div class="cells" style="grid-template-columns:repeat(3,1fr)">
+          <div class="cell"><div class="scene s1"></div><div class="plate"><span class="dot live"></span><span class="nm">Entrada</span><b>CH 01</b></div></div>
+          <div class="cell"><div class="scene s2"></div><div class="plate"><span class="dot live"></span><span class="nm">Patio</span><b>CH 02</b></div></div>
+          <div class="cell"><div class="scene s3" style="filter:grayscale(1) brightness(.6)"></div><div class="center"><span class="spin lg"></span><span style="font-size:12px;color:var(--tx2)">Conectando…</span></div><div class="plate"><span class="dot conn"></span><span class="nm">Garaje</span><b>CH 03</b></div></div>
+          <div class="cell err"><div class="center"><div class="errplate"><svg class="ic" style="color:var(--err);width:20px;height:20px"><use href="#i-warn"/></svg><b>Sin conexión</b><span>Timeout tras 10 s</span><button class="btn sm" style="margin-top:4px">Reintentar</button></div></div><div class="plate"><span class="dot err"></span><span class="nm">Muelle</span><b>CH 04</b></div></div>
+          <div class="cell"><div class="scene s4"></div><div class="plate"><span class="dot live"></span><span class="nm">Almacén</span><b>CH 05</b></div></div>
+          <div class="cell empty"><svg class="ic" style="width:20px;height:20px;color:var(--tx3)"><use href="#i-plus"/></svg>Arrastra una cámara aquí</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="celdas">
+  <h2>Celdas y rejilla <small>ESTADOS</small></h2>
+  <p class="sub">Radio de 6 px: con muchas cámaras, los radios grandes roban imagen. Los esquineros aparecen solo en hover o selección.</p>
+  <div class="grid g3">
+    <div><p class="cap">REPOSO</p><div class="cell"><div class="scene s1"></div><div class="plate"><span class="dot live"></span><span class="nm">Entrada</span><b>CH 01</b></div></div></div>
+    <div><p class="cap">HOVER</p><div class="cell"><div class="scene s6"></div><i class="corner a"></i><i class="corner b"></i><i class="corner c"></i><i class="corner d"></i><div class="tl"><span class="chip plate" style="color:var(--live)">HD</span></div><div class="tr"><span class="ib"><svg class="ic s"><use href="#i-exp"/></svg></span><span class="ib"><svg class="ic s"><use href="#i-x"/></svg></span></div><div class="plate"><span class="dot live"></span><span class="nm">Entrada</span><b>CH 01</b></div></div></div>
+    <div><p class="cap">DESTINO DE SOLTAR · INTERCAMBIAR</p><div class="cell" style="border:2px solid var(--accent)"><div class="scene s2" style="opacity:.45"></div><div style="position:absolute;inset:0;background:var(--accent-t)"></div><div class="center" style="color:var(--tx);font-weight:500;font-size:13px"><svg class="ic" style="width:20px;height:20px"><use href="#i-plus"/></svg>Intercambiar</div></div></div>
+    <div><p class="cap">VACÍA · SOLTAR AQUÍ</p><div class="cell empty drop"><svg class="ic" style="width:20px;height:20px"><use href="#i-plus"/></svg>Soltar aquí</div></div>
+    <div><p class="cap">FANTASMA DE ARRASTRE</p><div style="height:100%;min-height:90px;display:grid;place-items:center;background:var(--panel);border-radius:6px"><span class="ghost"><span class="th" style="background:linear-gradient(180deg,#27384a,#3a4a3a)"></span><span class="dot live"></span>Patio<b class="mono" style="font-size:11px;color:var(--tx2);font-weight:400">CH 02</b></span></div></div>
+    <div><p class="cap">DISPOSICIÓN 1+5</p><div class="l15"><div class="cell big"><div class="scene s1"></div><div class="plate"><span class="dot live"></span><span class="nm">Entrada</span></div></div><div class="cell"><div class="scene s2"></div></div><div class="cell"><div class="scene s3"></div></div><div class="cell"><div class="scene s4"></div></div><div class="cell"><div class="scene s5"></div></div><div class="cell"><div class="scene s6"></div></div></div></div>
+  </div>
+</section>
+
+<section id="completa">
+  <h2>Pantalla completa <small>INTERFAZ FLOTANTE</small></h2>
+  <p class="sub">La interfaz se oculta a los 2.5 s sin movimiento. El zoom se ancla al cursor y las detecciones usan magenta con esquineros reforzados.</p>
+  <div class="app" aria-label="Mockup de pantalla completa">
+    <div class="fs">
+      <div class="scene"></div>
+      <div class="person" style="left:52%;top:46%;width:5.5%;height:27%"></div>
+      <div class="person" style="left:62%;top:50%;width:4.5%;height:23%"></div>
+      <div class="det-box" style="left:50.5%;top:42%;width:8.5%;height:33%"><span>persona 87%</span></div>
+      <div class="det-box" style="left:60.5%;top:47%;width:7.5%;height:28%;border-style:dashed"><span style="background:rgba(255,92,214,.12);color:var(--detect)">persona 46%</span></div>
+      <div class="top"></div>
+      <div class="head"><div class="l1"><span class="dot live"></span>Entrada<b>CH 01</b></div><div class="l2">NVR Oficina · <span>192.168.1.40</span></div></div>
+      <div class="chips"><span class="chip plate" style="color:var(--live)">HD 1920×1080</span><span class="chip plate" style="opacity:.85">15 fps</span><span class="chip plate" style="color:var(--detect)"><svg class="ic s"><use href="#i-person"/></svg>2</span><span class="chip plate" style="color:var(--accent)">2.5×</span></div>
+      <div class="acts"><span class="ib"><svg class="ic"><use href="#i-rst"/></svg></span><span class="ib"><svg class="ic"><use href="#i-x"/></svg></span></div>
+      <div class="mini"><div class="scene"></div><i></i></div>
+      <div class="zoom"><span class="ib"><svg class="ic s"><use href="#i-x" style="transform:rotate(45deg);transform-origin:center"/></svg></span><span>2.5×</span><span class="ib"><svg class="ic s"><use href="#i-plus"/></svg></span><b style="width:1px;height:16px;background:rgba(255,255,255,.2)"></b><span style="width:36px">1:1</span></div>
+    </div>
+  </div>
+  <div class="card scroll-x" style="margin-top:12px"><table class="spec"><tr><th>Elemento</th><th>Especificación</th></tr>
+    <tr><td>Cabecera</td><td>Placa video.plate.strong, radio 10, punto de estado + nombre 20/26 + CH mono; segunda línea con IP en mono</td></tr>
+    <tr><td>Zoom</td><td>Pasos 1 · 1.5 · 2 · 3 · 4 · 6, rueda y pellizco continuos 1.0–6.0 anclados al cursor</td></tr>
+    <tr><td>Minimapa</td><td>200 px de ancho, abajo-izquierda, solo con zoom; clic o arrastre recentra la vista</td></tr>
+    <tr><td>Detección</td><td>Trazo 2 px magenta, esquineros de 10 px a 3 px, etiqueta sólida; confianza inferior al 50 % va discontinua</td></tr>
+    <tr><td>Teclado</td><td><span class="kbd">Esc</span> cerrar · <span class="kbd">+</span><span class="kbd">−</span> zoom · <span class="kbd">0</span> restablecer · <span class="kbd">←</span><span class="kbd">→</span> cambiar canal · <span class="kbd">D</span> cajas · <span class="kbd">I</span> fijar interfaz</td></tr></table></div>
+</section>
+
+<section id="dispositivos">
+  <h2>Dispositivos <small>TARJETAS DE HOST</small></h2>
+  <p class="sub">Cada host resume su salud, muestra IP y puerto en mono y alerta de credenciales ausentes.</p>
+  <div class="app">
+    <div class="topbar"><div class="lights"><i></i><i></i><i></i></div><span class="brand" style="gap:8px;font-size:14px"><span class="mono-mark" style="width:20px;height:20px;line-height:20px">IR</span>Iris</span><span class="vsep"></span>
+      <button class="tab"><svg class="ic"><use href="#i-cam"/></svg>En vivo</button><button class="tab on"><svg class="ic"><use href="#i-hdd"/></svg>Dispositivos</button></div>
+    <div class="dev" style="max-width:none">
+      <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap"><div><div style="font:600 20px/26px var(--sans)">Dispositivos</div><div style="font-size:12px;color:var(--tx2)">3 hosts · 14 canales</div></div><span class="spacer"></span><button class="btn"><svg class="ic"><use href="#i-wifi"/></svg>Escanear red</button><button class="btn p"><svg class="ic"><use href="#i-plus"/></svg>Añadir host</button></div>
+      <div class="hcard"><div class="hhead"><span class="hico"><svg class="ic"><use href="#i-hdd"/></svg></span><div style="flex:1;min-width:0"><div class="hname">NVR Oficina <span style="font:400 12px var(--sans);color:var(--conn);display:inline-flex;gap:6px;align-items:center"><span class="dot conn"></span>6/8 en vivo</span></div><div class="hmeta">Dahua (RTSP) · <span>192.168.1.40:554</span> · admin</div></div><button class="btn g i" aria-label="Editar"><svg class="ic"><use href="#i-pen"/></svg></button><button class="btn g i" aria-label="Borrar"><svg class="ic"><use href="#i-trash"/></svg></button></div>
+        <div class="chs"><div><span class="dot live"></span>Entrada<b>CH 01</b></div><div><span class="dot live"></span>Patio<b>CH 02</b></div><div><span class="dot conn"></span>Garaje<b>CH 03</b></div><div><span class="dot err"></span>Muelle<b>CH 04</b></div><div><span class="dot live"></span>Pasillo<b>CH 05</b></div><div><span class="dot live"></span>Recepción<b>CH 06</b></div></div></div>
+      <div class="hcard"><div class="hhead"><span class="hico"><svg class="ic"><use href="#i-cam"/></svg></span><div style="flex:1;min-width:0"><div class="hname">Cámara puerta <span style="font:400 12px var(--sans);color:var(--conn);display:inline-flex;gap:6px;align-items:center"><span class="spin" style="width:12px;height:12px"></span>Detectando canales…</span></div><div class="hmeta">ONVIF (genérico) · <span>192.168.1.77:8000</span> · <span style="color:var(--warn);font-family:var(--sans)">sin credenciales</span></div></div><button class="btn g i" aria-label="Editar"><svg class="ic"><use href="#i-pen"/></svg></button><button class="btn g i" aria-label="Borrar"><svg class="ic"><use href="#i-trash"/></svg></button></div>
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--b-subtle);display:grid;gap:8px"><div class="skel" style="width:60%"></div><div class="skel" style="width:45%"></div><div class="skel" style="width:52%"></div></div></div>
+    </div>
+  </div>
+  <div class="card" style="margin-top:12px"><div class="empty-s" style="padding:36px 16px"><svg class="ic" style="width:48px;height:48px;color:var(--tx3);stroke-width:1.2"><use href="#i-cam"/></svg><h4>Aún no hay cámaras conectadas</h4><p>Añade un NVR o una cámara IP, o busca en tu red local.</p><div style="display:flex;gap:8px"><button class="btn p"><svg class="ic"><use href="#i-plus"/></svg>Añadir host</button><button class="btn"><svg class="ic"><use href="#i-wifi"/></svg>Escanear red</button></div></div></div>
+</section>
+
+<section id="modales">
+  <h2>Modales y ventanas <small>FORMULARIO · DESCUBRIMIENTO · EVENTOS</small></h2>
+  <p class="sub">Modales con scrim para decisiones; ventanas redimensionables para herramientas. Etiquetas encima del campo, validación tras perder el foco.</p>
+  <div class="grid g2" style="align-items:start">
+    <div class="stagebg"><div class="modal">
+      <div class="mh">Añadir host<svg class="ic" style="color:var(--tx2)"><use href="#i-x"/></svg></div>
+      <span class="ov">Conexión</span>
+      <div class="field"><label>Nombre</label><div class="input" style="height:32px">NVR Oficina</div></div>
+      <div class="field"><label>Marca / protocolo</label><div class="input" style="height:32px;justify-content:space-between">Dahua (RTSP)<svg class="ic s"><use href="#i-car"/></svg></div></div>
+      <div class="two"><div class="field"><label>Dirección IP / host</label><div class="input m" style="height:32px">192.168.1.40</div></div><div class="field"><label>Puerto</label><div class="input m" style="height:32px"><span class="ph">554</span></div></div></div>
+      <span class="ov">Credenciales</span>
+      <div class="two eq"><div class="field"><label>Usuario</label><div class="input" style="height:32px">admin</div></div><div class="field"><label>Contraseña</label><div class="input" style="height:32px">••••••••</div></div></div>
+      <div style="display:flex;gap:8px;font-size:12px;color:var(--tx2)"><svg class="ic s" style="margin-top:2px"><use href="#i-info"/></svg>Al guardar se detectan los canales automáticamente en segundo plano.</div>
+      <div class="mf"><button class="btn g" style="height:32px">Cancelar</button><button class="btn p" style="height:32px">Añadir host</button></div>
+    </div></div>
+    <div class="stagebg"><div class="modal" style="max-width:400px">
+      <div class="mh">¿Borrar NVR Oficina?<svg class="ic" style="color:var(--tx2)"><use href="#i-x"/></svg></div>
+      <p style="color:var(--tx2)">Se quitarán sus 8 canales de la rejilla. Esta acción no se puede deshacer.</p>
+      <div class="mf"><button class="btn" style="height:32px;outline:2px solid var(--accent);outline-offset:2px">Cancelar</button><button class="btn d" style="height:32px">Borrar host</button></div>
+    </div></div>
+  </div>
+  <div class="stagebg" style="margin-top:16px"><div class="win">
+    <div class="wh">Descubrimiento de red<svg class="ic" style="color:var(--tx2)"><use href="#i-x"/></svg></div>
+    <div style="padding:12px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="spin"></span><span style="font-size:13px">Buscando… <span class="mono">4</span> encontrados</span><span class="spacer"></span><button class="btn"><svg class="ic"><use href="#i-ref"/></svg>Escanear red</button></div>
+    <div class="bar"><i></i></div>
+    <div class="drow"><svg class="ic"><use href="#i-hdd"/></svg><span class="n">DH-NVR4108</span><span class="chip nvr">NVR</span><span class="ipp">192.168.1.40 : 554</span><span class="x">Dahua</span><button class="btn sm">Añadir</button></div>
+    <div class="drow"><svg class="ic"><use href="#i-cam"/></svg><span class="n">IPC-HFW2431</span><span class="chip neu">Cámara</span><span class="ipp">192.168.1.77 : 80</span><span class="x">ONVIF</span><button class="btn sm">Añadir</button></div>
+    <div class="drow" style="border:0"><svg class="ic"><use href="#i-cam"/></svg><span class="n">Cámara puerta</span><span class="chip neu">Cámara</span><span class="ipp">192.168.1.78 : 554</span><span class="x"></span><span style="font-size:12px;color:var(--live);display:inline-flex;gap:4px;align-items:center"><svg class="ic s"><use href="#i-chk"/></svg>Ya añadido</span></div>
+  </div></div>
+  <div class="stagebg" style="margin-top:16px"><div class="win">
+    <div class="wh">Eventos<svg class="ic" style="color:var(--tx2)"><use href="#i-x"/></svg></div>
+    <div style="padding:10px 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-bottom:1px solid var(--b-subtle)"><span class="fchip">Todos <b>48</b></span><span class="fchip on">Errores <b>3</b></span><span class="fchip">Avisos <b>5</b></span><span class="fchip">Info <b>40</b></span><span class="spacer"></span><div class="input" style="height:28px;width:160px"><svg class="ic" style="color:var(--tx2)"><use href="#i-search"/></svg><span class="ph">Filtrar…</span></div><button class="btn g i" aria-label="Copiar"><svg class="ic"><use href="#i-copy"/></svg></button><button class="btn g i" aria-label="Limpiar"><svg class="ic"><use href="#i-trash"/></svg></button></div>
+    <div class="lrow er"><span class="t">14:02:31</span><span class="lv" style="color:var(--err)"><svg class="ic s"><use href="#i-x"/></svg>ERROR</span>Entrada: timeout de RTSP tras 10 s</div>
+    <div class="lrow"><span class="t">14:02:12</span><span class="lv" style="color:var(--warn)"><svg class="ic s"><use href="#i-warn"/></svg>AVISO</span>NVR Oficina sin credenciales</div>
+    <div class="lrow"><span class="t">14:01:58</span><span class="lv" style="color:var(--tx2)"><svg class="ic s"><use href="#i-info"/></svg>INFO</span>Detectados 8 canales en NVR Oficina</div>
+    <div class="lrow"><span class="t">14:01:40</span><span class="lv" style="color:var(--tx2)"><svg class="ic s"><use href="#i-info"/></svg>INFO</span>Iris iniciado</div>
+    <div style="height:12px"></div>
+  </div></div>
+</section>
+
+<section id="overlays">
+  <h2>Toasts y menú contextual <small>OVERLAYS</small></h2>
+  <p class="sub">Los toasts se apilan (máximo 3) con borde izquierdo semántico; los errores esperan 8 s y se pausan con el cursor encima.</p>
+  <div class="grid g2" style="align-items:start">
+    <div class="grid" style="gap:10px">
+      <div class="toast"><svg class="ic" style="color:var(--err)"><use href="#i-warn"/></svg><span style="flex:1">No se pudo conectar con Entrada. Timeout tras 10 s.</span><button class="btn g sm" style="color:var(--accent)">Ver eventos</button><svg class="ic s" style="color:var(--tx2)"><use href="#i-x"/></svg></div>
+      <div class="toast w"><svg class="ic" style="color:var(--warn)"><use href="#i-warn"/></svg><span style="flex:1">3 cámaras quitadas de la rejilla</span><button class="btn g sm" style="color:var(--accent)">Deshacer</button></div>
+      <div class="toast o"><svg class="ic" style="color:var(--live)"><use href="#i-chk"/></svg><span style="flex:1">NVR Oficina añadido · 8 canales detectados</span></div>
+      <div class="toast i"><svg class="ic" style="color:var(--accent)"><use href="#i-info"/></svg><span style="flex:1">Modo kiosco · Esc para salir</span></div>
+    </div>
+    <div class="menu" role="menu">
+      <div class="mi"><svg class="ic"><use href="#i-exp"/></svg>Pantalla completa<b>↵</b></div>
+      <div class="mi"><svg class="ic"><use href="#i-cam"/></svg>Calidad: cambiar a HD<b>H</b></div>
+      <div class="mi"><svg class="ic"><use href="#i-ref"/></svg>Reconectar<b>R</b></div>
+      <div class="mi"><svg class="ic"><use href="#i-copy"/></svg>Copiar URL RTSP (sin clave)</div>
+      <div class="mdiv"></div>
+      <div class="mi dn"><svg class="ic"><use href="#i-x"/></svg>Quitar de la rejilla<b style="color:var(--err)">⌫</b></div>
+    </div>
+  </div>
+</section>
+
+<section id="atajos">
+  <h2>Atajos de teclado <small>Cmd EN macOS = Ctrl EN WINDOWS</small></h2>
+  <div class="card scroll-x"><table class="spec"><tr><th>Ámbito</th><th>Atajo</th><th>Acción</th></tr>
+    <tr><td>Global</td><td><span class="kbd">Cmd</span> <span class="kbd">1</span> / <span class="kbd">2</span></td><td>Ir a En vivo / Dispositivos</td></tr>
+    <tr><td>Global</td><td><span class="kbd">Cmd</span> <span class="kbd">B</span></td><td>Mostrar u ocultar sidebar</td></tr>
+    <tr><td>Global</td><td><span class="kbd">Cmd</span> <span class="kbd">F</span></td><td>Buscar canal</td></tr>
+    <tr><td>Global</td><td><span class="kbd">Cmd</span> <span class="kbd">N</span></td><td>Añadir host</td></tr>
+    <tr><td>Global</td><td><span class="kbd">Cmd</span> <span class="kbd">L</span></td><td>Abrir eventos</td></tr>
+    <tr><td>En vivo</td><td><span class="kbd">1</span>–<span class="kbd">4</span></td><td>Disposición 2×2, 3×3, 4×4, 1+5</td></tr>
+    <tr><td>En vivo</td><td><span class="kbd">K</span></td><td>Modo kiosco</td></tr>
+    <tr><td>En vivo</td><td><span class="kbd">H</span> / <span class="kbd">R</span></td><td>Alternar SD/HD · reconectar la celda seleccionada</td></tr>
+    <tr><td>Pantalla completa</td><td><span class="kbd">Esc</span> <span class="kbd">0</span> <span class="kbd">D</span> <span class="kbd">I</span></td><td>Cerrar · restablecer zoom · cajas · fijar interfaz</td></tr></table></div>
+</section>
+
+<section id="egui">
+  <h2>Implementación en egui 0.37 <small>ORDEN SUGERIDO</small></h2>
+  <p class="sub">Todo se resuelve con Visuals, Frame, Painter y animate_*. Sin blur, sombras internas ni tipografía variable.</p>
+  <div class="grid g2">
+    <div class="card"><h3>Orden de trabajo</h3><ol style="padding-left:18px;display:grid;gap:6px;color:var(--tx2)"><li><b style="color:var(--tx)">theme.rs</b>: fuentes, Visuals y Style. Cambio visual global inmediato.</li><li>Widgets base y barra superior.</li><li>Celda de video, etiqueta y rejilla sin scroll.</li><li>Sidebar con búsqueda y CollapsingState.</li><li>Pantalla completa: auto-ocultado, zoom, cajas.</li><li>Dispositivos, modales, descubrimiento, eventos, toasts.</li><li>Disposición 1+5, kiosco, atajos.</li></ol></div>
+    <div class="card scroll-x"><h3>Limitaciones y salida</h3><table class="spec"><tr><th>egui</th><th>Alternativa</th></tr>
+      <tr><td>Sin blur</td><td>Placas negras α 62–80 %</td></tr>
+      <tr><td>Sin degradados</td><td>Mesh con color por vértice</td></tr>
+      <tr><td>Sin transiciones</td><td>animate_bool y animate_value por Id</td></tr>
+      <tr><td>Un peso por fuente</td><td>Familia nombrada por peso</td></tr>
+      <tr><td>DnD sin preview</td><td>Fantasma propio en Area de Tooltip</td></tr></table></div>
+  </div>
+</section>
+</div>
+</body>
+</html>

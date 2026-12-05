@@ -1,0 +1,9 @@
+/target
+/dist
+/build
+.DS_Store
+.env
+.impeccable/
+xcuserdata/
+# Binario de terceros (fixture opcional de una prueba).
+/Resources/go2rtc

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Iris — Propuesta B: Visor</title>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#12151A"/>
+  <rect x="103" y="103" width="818" height="818" rx="182" fill="none" stroke="#323945" stroke-width="6"/>
+  <!-- Esquineros de visor (cian señal) -->
+  <g fill="none" stroke="#4FC3F7" stroke-width="64" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M262 412 V262 H412"/>
+    <path d="M612 262 H762 V412"/>
+    <path d="M762 612 V762 H612"/>
+    <path d="M412 762 H262 V612"/>
+  </g>
+  <!-- Persona detectada (magenta detect) -->
+  <g fill="#FF5CD6">
+    <circle cx="512" cy="418" r="88"/>
+    <path d="M356 668 A156 156 0 0 1 668 668 V682 A22 22 0 0 1 646 704 H378 A22 22 0 0 1 356 682 Z"/>
+  </g>
+</svg>

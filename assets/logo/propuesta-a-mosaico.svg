@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Iris — Propuesta A: Mosaico</title>
+  <!-- Cuerpo del icono macOS: 824x824 con margen de 100 px -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#12151A"/>
+  <rect x="103" y="103" width="818" height="818" rx="182" fill="none" stroke="#323945" stroke-width="6"/>
+  <!-- Rejilla 2x2: tres celdas grafito y una celda "señal" con la esquina cortada de la marca -->
+  <rect x="232" y="232" width="264" height="264" rx="40" fill="#3A4250"/>
+  <rect x="232" y="528" width="264" height="264" rx="40" fill="#3A4250"/>
+  <rect x="528" y="528" width="264" height="264" rx="40" fill="#3A4250"/>
+  <path d="M568 232 H682 L792 342 V456 A40 40 0 0 1 752 496 H568 A40 40 0 0 1 528 456 V272 A40 40 0 0 1 568 232 Z" fill="#4FC3F7"/>
+  <!-- Punto "en vivo" en la placa de canal de una celda -->
+  <circle cx="296" cy="728" r="34" fill="#3FD68A"/>
+</svg>
