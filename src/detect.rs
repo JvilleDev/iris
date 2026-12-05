@@ -255,7 +255,7 @@ fn analyze_inner(jpeg: &[u8]) -> Option<Vec<Detection>> {
         for obs in results.iter() {
             let conf = unsafe { obs.confidence() };
             if conf > min {
-                push_unique(&mut out, to_rect(unsafe { obs.boundingBox() }, REGIONS[*region]), conf);
+                push_unique(&mut out, to_rect(unsafe { obs.boundingBox() }), conf);
             }
         }
     }
@@ -263,7 +263,7 @@ fn analyze_inner(jpeg: &[u8]) -> Option<Vec<Detection>> {
         for obs in results.iter() {
             let conf = unsafe { obs.confidence() };
             if conf > 0.4 {
-                push_unique(&mut out, to_rect(unsafe { obs.boundingBox() }, REGIONS[0]), conf);
+                push_unique(&mut out, to_rect(unsafe { obs.boundingBox() }), conf);
             }
         }
     }
@@ -276,9 +276,10 @@ fn roi((x, y, side): (f32, f32, f32)) -> CGRect {
     CGRect { origin: CGPoint { x, y: (1.0 - y - side).max(0.0) }, size: CGSize { width: side, height: side } }
 }
 
-/// Caja de Vision (relativa a su región, origen abajo-izquierda) a la imagen entera, arriba-izquierda.
-fn to_rect(bb: objc2_foundation::NSRect, (x, y, side): (f32, f32, f32)) -> Rect {
-    Rect { x: x + bb.origin.x as f32 * side, y: y + (1.0 - bb.origin.y - bb.size.height) as f32 * side, w: bb.size.width as f32 * side, h: bb.size.height as f32 * side }
+/// Vision usa origen abajo-izquierda; se pasa a arriba-izquierda. Las cajas de personas ya
+/// vienen sobre la imagen entera aunque se pidan en una región: no hay que reescalarlas.
+fn to_rect(bb: objc2_foundation::NSRect) -> Rect {
+    Rect { x: bb.origin.x as f32, y: (1.0 - bb.origin.y - bb.size.height) as f32, w: bb.size.width as f32, h: bb.size.height as f32 }
 }
 }
 
