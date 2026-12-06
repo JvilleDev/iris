@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "mac_streamer",
+  "project_id": "312e4a39-9c0b-4599-be35-1da81a9489ff"
+}

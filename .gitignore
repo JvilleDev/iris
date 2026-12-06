@@ -7,3 +7,10 @@
 xcuserdata/
 # Binario de terceros (fixture opcional de una prueba).
 /Resources/go2rtc
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
