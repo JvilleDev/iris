@@ -19,7 +19,7 @@ use hmac::Mac;
 use ofb::cipher::{KeyIvInit, StreamCipher};
 use sha1::Digest as _;
 use std::collections::{HashMap, HashSet};
-use std::net::{SocketAddr, TcpListener, UdpSocket};
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -105,6 +105,9 @@ fn dec_local_addr(key: &[u8], nonce: u32, data: &str) -> Result<String, String> 
 
 /// Construye el bloque <CreateDate>/<DevAuth>/<Nonce>/<RandSalt>/<UserName>
 /// que exige el equipo cuando pide autenticación.
+/// Dahua usa nonces enteros positivos de 31 bits (como el cliente de referencia).
+fn protocol_nonce() -> u32 { rand::random::<u32>() & 0x7fff_ffff }
+
 fn auth_block(username: &str, key: &[u8], nonce: u32, randsalt: &str, payload: &str) -> String {
     let curdate = chrono::Utc::now().timestamp();
     let message = format!("{}{}{}", nonce, curdate, payload);
@@ -516,26 +519,33 @@ fn parse_dh_response(raw: &str) -> Result<DhResponse, String> {
 }
 
 fn dh_request(socket: &UdpSocket, path: &str, body: Option<&str>, seq: &mut u32) -> Result<(), String> {
+    dh_request_to(socket, None, path, body, seq)
+}
+fn dh_request_to(socket: &UdpSocket, target: Option<SocketAddr>, path: &str, body: Option<&str>, seq: &mut u32) -> Result<(), String> {
     let method = if body.is_some() { "DHPOST" } else { "DHGET" };
     let body = body.unwrap_or("");
-    let nonce = rand::random::<u32>();
+    let content_headers = if method == "DHPOST" { format!("Content-Type: \r\nContent-Length: {}\r\n", body.len()) } else { String::new() };
+    let nonce = protocol_nonce();
     let currdate = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let pwd = format!("{}{}DHP2P:{}:{}", nonce, currdate, CLOUD_USERNAME, CLOUD_USERKEY);
     let digest = base64::engine::general_purpose::STANDARD.encode(sha1::Sha1::digest(pwd.as_bytes()));
     *seq += 1;
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nCSeq: {seq}\r\nAuthorization: WSSE profile=\"UsernameToken\"\r\nX-WSSE: UsernameToken Username=\"{CLOUD_USERNAME}\", PasswordDigest=\"{digest}\", Nonce=\"{nonce}\", Created=\"{currdate}\"\r\n\r\n{body}"
+        "{method} {path} HTTP/1.1\r\nCSeq: {seq}\r\nAuthorization: WSSE profile=\"UsernameToken\"\r\nX-WSSE: UsernameToken Username=\"{CLOUD_USERNAME}\", PasswordDigest=\"{digest}\", Nonce=\"{nonce}\", Created=\"{currdate}\"\r\n{content_headers}\r\n{body}"
     );
-    socket.send(req.as_bytes()).map_err(|e| format!("enviando a la nube: {e}"))?;
+    match target { Some(addr) => socket.send_to(req.as_bytes(), addr), None => socket.send(req.as_bytes()) }.map_err(|e| format!("enviando a la nube: {e}"))?;
     Ok(())
 }
 
 /// Un paquete de la nube perdido no debe tumbar todo el intercambio: se
 /// reintenta la petición hasta `attempts` veces antes de darse por vencido.
 fn dh_round_trip(socket: &UdpSocket, path: &str, body: Option<&str>, seq: &mut u32, attempts: u32) -> Result<DhResponse, String> {
+    dh_round_trip_to(socket, None, path, body, seq, attempts)
+}
+fn dh_round_trip_to(socket: &UdpSocket, target: Option<SocketAddr>, path: &str, body: Option<&str>, seq: &mut u32, attempts: u32) -> Result<DhResponse, String> {
     let mut last_err = String::new();
     for _ in 0..attempts {
-        dh_request(socket, path, body, seq)?;
+        dh_request_to(socket, target, path, body, seq)?;
         let expected_cseq = *seq;
         let mut buf = [0u8; 4096];
         // Puede llegar algo que no es la respuesta real a ESTA petición: una
@@ -543,8 +553,9 @@ fn dh_round_trip(socket: &UdpSocket, path: &str, body: Option<&str>, seq: &mut u
         // que seguía en la cola del socket (el servidor reenvía duplicados).
         // Se descarta por su CSeq y se sigue leyendo, acotado.
         for _ in 0..2 {
-            match socket.recv(&mut buf) {
-                Ok(n) => {
+            match socket.recv_from(&mut buf) {
+                Ok((_, source)) if target.is_some_and(|t| t != source) => continue,
+                Ok((n, _)) => {
                     let res = parse_dh_response(&String::from_utf8_lossy(&buf[..n]))?;
                     if res.code < 200 || res.cseq.is_some_and(|c| c != expected_cseq) {
                         continue;
@@ -569,14 +580,7 @@ fn require_ok(res: DhResponse, context: &str) -> Result<DhResponse, String> {
 }
 
 fn field<'a>(body: &'a Option<HashMap<String, String>>, key: &str) -> Result<&'a str, String> {
-    body.as_ref().and_then(|b| b.get(key)).map(String::as_str).ok_or_else(|| {
-        // Diagnóstico: qué trajo de verdad la respuesta, ya que no fue lo esperado
-        // (estos campos de la nube no llevan credenciales ni datos sensibles).
-        match body {
-            Some(b) if !b.is_empty() => format!("respuesta sin campo {key} (trajo: {b:?})"),
-            _ => format!("respuesta sin campo {key} (cuerpo vacío)"),
-        }
-    })
+    body.as_ref().and_then(|b| b.get(key)).map(String::as_str).ok_or_else(|| format!("respuesta sin campo {key}"))
 }
 
 // ---------- Handshake completo: de serial a socket conectado al equipo ----------
@@ -588,7 +592,87 @@ fn field<'a>(body: &'a Option<HashMap<String, String>>, key: &str) -> Result<&'a
 // llegue algo que probablemente ya no va a llegar.
 const UDP_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog) -> Result<(UdpSocket, PTCPSession), String> {
+/// Repite el mismo SYN PTCP si se pierde; no avanza la secuencia en cada reenvío.
+fn relay_sync(socket: &UdpSocket, session: &mut PTCPSession) -> Result<(), String> {
+    let original = socket.read_timeout().map_err(|e| e.to_string())?;
+    socket.set_read_timeout(Some(Duration::from_millis(1500))).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let sync = session.make(PTCPBody::Sync);
+        for _ in 0..3 {
+            ptcp_send(socket, &sync)?;
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() { break; }
+                socket.set_read_timeout(Some(left.max(Duration::from_millis(1)))).map_err(|e| e.to_string())?;
+                let packet = match ptcp_recv(socket, "la confirmación del relay") {
+                    Ok(packet) => session.accept(packet),
+                    Err(e) if e == "esperando la confirmación del relay: no llegó respuesta a tiempo" => break,
+                    Err(e) => return Err(e),
+                };
+                if !packet.duplicate && matches!(packet.body, PTCPBody::Sync) { return Ok(()); }
+                if !matches!(packet.body, PTCPBody::Empty) { ptcp_send(socket, &session.make(PTCPBody::Empty))?; }
+            }
+        }
+        Err("esperando la confirmación del relay: no llegó respuesta a tiempo".into())
+    })();
+    let _ = socket.set_read_timeout(original);
+    result
+}
+
+/// UDP puede perder el primer sondeo: repetirlo con el mismo identificador antes de reiniciar
+/// todo el handshake. Se descartan respuestas demasiado cortas sin leer bytes inexistentes.
+fn nat_probe(socket: &UdpSocket, probe: &[u8]) -> Result<Vec<u8>, String> {
+    let original = socket.read_timeout().map_err(|e| e.to_string())?;
+    socket.set_read_timeout(Some(Duration::from_millis(1500))).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let mut buf = [0u8; 4096];
+        for _ in 0..3 {
+            socket.send(probe).map_err(|e| format!("sondeando el equipo: {e}"))?;
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < deadline {
+                socket.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))).map_err(|e| e.to_string())?;
+                match socket.recv(&mut buf) {
+                    Ok(n) if n >= 20 => return Ok(buf[8..20].to_vec()),
+                    Ok(_) => continue,
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => break,
+                    Err(e) => return Err(format!("sondeando el equipo: {e}")),
+                }
+            }
+        }
+        Err("el equipo no respondió al intentar atravesar el NAT".to_string())
+    })();
+    let _ = socket.set_read_timeout(original);
+    result
+}
+
+/// Durante el cambio de servidor pueden llegar tanto la respuesta de la nube como el aviso
+/// del agente. El socket aún no está conectado para no descartar ninguno de los dos.
+fn wait_relay_notice(socket: &UdpSocket, cloud: SocketAddr, agent: SocketAddr, timeout: Duration) -> Result<bool, String> {
+    let deadline = Instant::now() + timeout;
+    let mut notice = [0u8; 4096];
+    while Instant::now() < deadline {
+        socket.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))).map_err(|e| e.to_string())?;
+        match socket.recv_from(&mut notice) {
+            Ok((_, source)) if source == agent => return Ok(true),
+            Ok((n, source)) if source == cloud => {
+                if let Ok(response) = parse_dh_response(&String::from_utf8_lossy(&notice[..n])) {
+                    if response.code >= 400 { return Err(format!("relay-channel: {} {}", response.code, response.status)); }
+                }
+            }
+            Ok(_) => continue,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => return Ok(false),
+            Err(e) => return Err(format!("esperando el relay: {e}")),
+        }
+    }
+    Ok(false)
+}
+
+fn resolve_udp(address: &str) -> Result<SocketAddr, String> {
+    address.to_socket_addrs().map_err(|e| format!("resolviendo servidor P2P: {e}"))?.find(SocketAddr::is_ipv4).ok_or_else(|| "servidor P2P sin dirección IPv4".to_string())
+}
+
+fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog, relay_mode: bool) -> Result<(UdpSocket, PTCPSession), String> {
     let mut cseq = 0u32;
     // Cuánto tarda cada tramo, para saber dónde se va el tiempo.
     let started = Instant::now();
@@ -607,13 +691,14 @@ fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog) -
 
     let socket2 = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("abriendo segundo socket UDP: {e}"))?;
     socket2.set_read_timeout(Some(UDP_TIMEOUT)).ok();
-    socket2.connect(&p2psrv).map_err(|e| format!("conectando al servidor P2P: {e}"))?;
-    require_ok(dh_round_trip(&socket2, &format!("/probe/device/{serial}"), None, &mut cseq, 3)?, "probe/device")?;
+    let cloud = socket.peer_addr().map_err(|e| e.to_string())?;
+    let p2psrv = resolve_udp(&p2psrv)?;
+    require_ok(dh_round_trip_to(&socket2, Some(p2psrv), &format!("/probe/device/{serial}"), None, &mut cseq, 3)?, "probe/device")?;
 
     let has_creds = !username.is_empty();
     let mut no_salt = false;
     let randsalt = if has_creds {
-        let res = dh_round_trip(&socket2, &format!("/info/device/{serial}"), None, &mut cseq, 3)?;
+        let res = dh_round_trip_to(&socket2, Some(p2psrv), &format!("/info/device/{serial}"), None, &mut cseq, 3)?;
         let code = res.code;
         let salt = res.body.and_then(|b| b.get("body/Info").cloned()).and_then(|i| device_info_randsalt(&i));
         if salt.is_none() {
@@ -631,7 +716,7 @@ fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog) -
     let laddr_plain = format!("127.0.0.1:{}", socket.local_addr().map_err(|e| e.to_string())?.port());
 
     let key = has_creds.then(|| session_key(username, password, &randsalt));
-    let channel_nonce: u32 = rand::random();
+    let channel_nonce = protocol_nonce();
 
     let channel_body = match &key {
         Some(key) => {
@@ -650,13 +735,13 @@ fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog) -
     // sigue subiendo con sus peticiones antes de que se lea esta respuesta.
     let channel_cseq = cseq;
 
-    socket2.connect(&relay).map_err(|e| format!("conectando al relay: {e}"))?;
-    let res = require_ok(dh_round_trip(&socket2, "/relay/agent", None, &mut cseq, 3)?, "relay/agent")?;
+    let relay = resolve_udp(&relay)?;
+    let res = require_ok(dh_round_trip_to(&socket2, Some(relay), "/relay/agent", None, &mut cseq, 3)?, "relay/agent")?;
     let token = field(&res.body, "body/Token")?.to_string();
     let agent = field(&res.body, "body/Agent")?.to_string();
 
-    socket2.connect(&agent).map_err(|e| format!("conectando al agente del relay: {e}"))?;
-    require_ok(dh_round_trip(&socket2, &format!("/relay/start/{token}"), Some("<body><Client>:0</Client></body>"), &mut cseq, 3)?, "relay/start")?;
+    let agent_addr = resolve_udp(&agent)?;
+    require_ok(dh_round_trip_to(&socket2, Some(agent_addr), &format!("/relay/start/{token}"), Some("<body><Client>:0</Client></body>"), &mut cseq, 3)?, "relay/start")?;
 
     laps.push(("relay", Instant::now()));
     // Respuesta al p2p-channel: puede llegar precedida de un 100 provisional, o
@@ -676,12 +761,12 @@ fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog) -
     let res = require_ok(res, "abriendo el canal P2P")?;
 
     let device_laddr_raw = field(&res.body, "body/LocalAddr")?.to_string();
-    let device_laddr = match &key {
-        Some(key) => {
-            let nonce: u32 = field(&res.body, "body/Nonce")?.parse().map_err(|_| "Nonce del equipo inválido".to_string())?;
-            dec_local_addr(key, nonce, &device_laddr_raw)
-        }
-        None => Ok(device_laddr_raw),
+    let device_nonce = if key.is_some() {
+        Some(field(&res.body, "body/Nonce")?.parse::<u32>().map_err(|_| "Nonce del equipo inválido".to_string())?)
+    } else { None };
+    let device_laddr = match (&key, device_nonce) {
+        (Some(key), Some(nonce)) => dec_local_addr(key, nonce, &device_laddr_raw),
+        _ => Ok(device_laddr_raw),
     };
     let device: SocketAddr = field(&res.body, "body/PubAddr")?.parse().map_err(|_| "PubAddr del equipo inválido".to_string())?;
     let device_laddr: SocketAddr = device_laddr
@@ -690,37 +775,28 @@ fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog) -
         .map_err(|e| if no_salt { UNREADABLE_WITHOUT_SALT.to_string() } else { e })?;
 
     socket.connect(device).map_err(|e| format!("conectando al equipo: {e}"))?;
-    socket2.connect(MAIN_SERVER).map_err(|e| e.to_string())?;
 
     let relay_auth = match &key {
-        Some(key) => {
-            let relay_nonce: u32 = rand::random();
-            auth_block(username, key, relay_nonce, &randsalt, "")
-        }
+        Some(key) => auth_block(username, key, protocol_nonce(), &randsalt, ""),
         None => String::new(),
     };
-    dh_request(&socket2, &format!("/device/{serial}/relay-channel"), Some(&format!("<body>{relay_auth}<agentAddr>{agent}</agentAddr></body>")), &mut cseq)?;
-
-    socket2.connect(&agent).map_err(|e| e.to_string())?;
+    dh_request_to(&socket2, Some(cloud), &format!("/device/{serial}/relay-channel"), Some(&format!("<body>{relay_auth}<agentAddr>{agent}</agentAddr></body>")), &mut cseq)?;
     laps.push(("canal", Instant::now()));
-    // El aviso del agente es opcional: si no llega, se sigue con PTCP.
-    drain_optional(&socket2, 1);
+    // El agente anuncia que está listo después de relay-channel. En algunas redes tarda
+    // más de los 500 ms usados para otros avisos opcionales; no mandar SYN demasiado pronto.
+    let ready = wait_relay_notice(&socket2, cloud, agent_addr, Duration::from_secs(3))?;
+    socket2.connect(agent_addr).map_err(|e| format!("conectando al agente del relay: {e}"))?;
+    socket2.set_read_timeout(Some(UDP_TIMEOUT)).ok();
+    if !ready {
+        log.info(format!("P2P {serial}: el agente no confirmó que estuviera listo; intentando sincronizar"));
+    }
 
     let mut session = PTCPSession::new();
-    ptcp_send(&socket2, &session.make(PTCPBody::Sync))?;
-    loop {
-        let packet = session.accept(ptcp_recv(&socket2, "la confirmación del relay")?);
-        if packet.duplicate {
-            if !matches!(packet.body, PTCPBody::Empty) {
-                ptcp_send(&socket2, &session.make(PTCPBody::Empty))?;
-            }
-            continue;
-        }
-        match packet.body {
-            PTCPBody::Sync => break,
-            PTCPBody::Empty => {}
-            _ => ptcp_send(&socket2, &session.make(PTCPBody::Empty))?,
-        }
+    relay_sync(&socket2, &mut session)?;
+    // El relay puede transportar el túnel entero cuando el NAT impide una ruta directa.
+    if relay_mode {
+        log.info(format!("P2P {serial}: usando relay para el túnel"));
+        return Ok((socket2, session));
     }
 
     // Pide la firma con la que el equipo autentica el túnel final.
@@ -747,11 +823,7 @@ fn p2p_handshake(serial: &str, username: &str, password: &str, log: &EventLog) -
     let cid_inv: Vec<u8> = cid.iter().map(|b| !b).collect();
 
     let probe = [b"\xff\xfe\xff\xe7".to_vec(), cookie.to_vec(), trans_id.to_vec(), b"\x7f\xd5\xff\xf7".to_vec(), cid_inv.clone(), b"\xff\xfb\xff\xf7\xff\xfe".to_vec(), ip_to_bytes(device)].concat();
-    socket.send(&probe).map_err(|e| format!("sondeando el equipo: {e}"))?;
-
-    let mut buf = [0u8; 4096];
-    socket.recv(&mut buf).map_err(|_| "el equipo no respondió al intentar atravesar el NAT".to_string())?;
-    let rtrans_id = buf[8..20].to_vec();
+    let rtrans_id = nat_probe(&socket, &probe)?;
 
     let ack = [b"\xfe\xfe\xff\xe7".to_vec(), cookie.to_vec(), rtrans_id, b"\x7f\xd6\xff\xf7".to_vec(), cid_inv, b"\xff\xfb\xff\xf7\xff\xfe".to_vec(), ip_to_bytes(device_laddr)].concat();
     socket.send(&ack).map_err(|e| format!("confirmando NAT: {e}"))?;
@@ -923,7 +995,22 @@ fn grow_receive_buffer(socket: &UdpSocket) {
 fn grow_receive_buffer(_: &UdpSocket) {}
 
 fn start_tunnel(serial: &str, username: &str, password: &str, log: &EventLog) -> Result<Tunnel, String> {
-    let (socket, session) = p2p_handshake(serial, username, password, log)?;
+    // Una vez que la ruta directa falla por NAT, abrir relay primero evita gastar la
+    // próxima sesión válida en otro intento directo que previsiblemente fallará.
+    static RELAY_DEVICES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let relay_devices = RELAY_DEVICES.get_or_init(|| Mutex::new(HashSet::new()));
+    let prefer_relay = relay_devices.lock().unwrap().contains(serial);
+    let (socket, session) = if prefer_relay {
+        p2p_handshake(serial, username, password, log, true)?
+    } else { match p2p_handshake(serial, username, password, log, false) {
+        Ok(connection) => connection,
+        Err(e) if e == "el equipo no respondió al intentar atravesar el NAT" => {
+            relay_devices.lock().unwrap().insert(serial.to_string());
+            log.info(format!("P2P {serial}: conexión directa sin respuesta; probando por relay…"));
+            p2p_handshake(serial, username, password, log, true).map_err(|relay_error| format!("{e}; relay: {relay_error}"))?
+        }
+        Err(e) => return Err(e),
+    }};
     grow_receive_buffer(&socket);
     let socket = Arc::new(socket);
     let session = Arc::new(Mutex::new(session));
@@ -1289,6 +1376,66 @@ pub fn resolve_waiting(url: &str, log: &EventLog, cancelled: impl Fn() -> bool) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relay_notice_survives_cloud_reply_from_another_address() {
+        let cloud = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let agent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dest = client.local_addr().unwrap();
+        cloud.send_to(b"HTTP/1.1 200 OK\r\n\r\n", dest).unwrap();
+        agent.send_to(b"ready", dest).unwrap();
+        assert!(wait_relay_notice(&client, cloud.local_addr().unwrap(), agent.local_addr().unwrap(), Duration::from_secs(1)).unwrap());
+    }
+    #[test]
+    fn relay_notice_reports_cloud_rejection() {
+        let cloud = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let agent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        cloud.send_to(b"HTTP/1.1 403 Forbidden\r\n\r\n", client.local_addr().unwrap()).unwrap();
+        assert_eq!(wait_relay_notice(&client, cloud.local_addr().unwrap(), agent.local_addr().unwrap(), Duration::from_secs(1)).unwrap_err(), "relay-channel: 403 Forbidden");
+    }
+
+
+    #[test]
+    fn relay_sync_retransmits_identical_syn_after_loss() {
+        let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+        relay.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.connect(relay.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            let (n, _) = relay.recv_from(&mut buf).unwrap();
+            let first = buf[..n].to_vec();
+            let (n, peer) = relay.recv_from(&mut buf).unwrap();
+            assert_eq!(&buf[..n], first);
+            let reply = PTCPSession::new().make(PTCPBody::Sync).serialize();
+            relay.send_to(&reply, peer).unwrap();
+        });
+        relay_sync(&client, &mut PTCPSession::new()).unwrap();
+        assert_eq!(client.read_timeout().unwrap(), Some(Duration::from_secs(5)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn nat_probe_retries_lost_udp_packet_and_ignores_short_response() {
+        let device = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.connect(device.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 128];
+            let (_, peer) = device.recv_from(&mut buf).unwrap();
+            device.send_to(&[1, 2], peer).unwrap();
+            let (_, peer) = device.recv_from(&mut buf).unwrap();
+            let mut reply = [0u8; 20];
+            reply[8..20].copy_from_slice(b"transaction!");
+            device.send_to(&reply, peer).unwrap();
+        });
+        assert_eq!(nat_probe(&client, b"probe").unwrap(), b"transaction!");
+        assert_eq!(client.read_timeout().unwrap(), Some(Duration::from_secs(5)));
+        server.join().unwrap();
+    }
     use super::*;
 
     #[test]

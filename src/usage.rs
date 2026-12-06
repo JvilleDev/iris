@@ -2,7 +2,7 @@
 //! sistema lo dice por proceso (macOS), GPU.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -43,6 +43,16 @@ fn memory(_pid: u32, fallback: u64) -> u64 {
     fallback
 }
 
+/// Última memoria propia de los procesos hijos, compartida con el vigilante de video.
+fn process_memories() -> &'static Mutex<HashMap<u32, u64>> {
+    static MEMORIES: OnceLock<Mutex<HashMap<u32, u64>>> = OnceLock::new();
+    MEMORIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn process_memory(pid: u32) -> Option<u64> {
+    process_memories().lock().unwrap().get(&pid).copied()
+}
+
 pub struct Monitor(Arc<Mutex<Option<Usage>>>);
 
 impl Monitor {
@@ -60,7 +70,9 @@ impl Monitor {
                 system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu().with_memory());
                 let parents: HashMap<u32, u32> = system.processes().iter().filter_map(|(pid, p)| Some((pid.as_u32(), p.parent()?.as_u32()))).collect();
                 let ours = family(own, &parents);
-                let (cpu, ram) = system.processes().iter().filter(|(pid, _)| ours.contains(&pid.as_u32())).fold((0.0, 0), |(c, m), (pid, p)| (c + p.cpu_usage(), m + memory(pid.as_u32(), p.memory())));
+                let memories: HashMap<u32, u64> = system.processes().iter().filter(|(pid, _)| ours.contains(&pid.as_u32())).map(|(pid, p)| (pid.as_u32(), memory(pid.as_u32(), p.memory()))).collect();
+                let (cpu, ram) = system.processes().iter().filter(|(pid, _)| ours.contains(&pid.as_u32())).fold((0.0, 0), |(c, m), (pid, p)| (c + p.cpu_usage(), m + memories.get(&pid.as_u32()).copied().unwrap_or(0)));
+                *process_memories().lock().unwrap() = memories;
                 let now = Instant::now();
                 let times = gpu_times(&ours);
                 let gpu = previous.as_ref().zip(times.as_ref()).map(|((at, before), after)| gpu_percent(before, after, now - *at));

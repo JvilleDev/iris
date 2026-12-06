@@ -29,7 +29,7 @@
 | 🔄 **Actualizaciones** | Los paquetes publicados se actualizan solos; basta con reiniciar. |
 | ⏪ **Grabaciones** | Busca en NVR Dahua, reproduce y guarda tramos de hasta 1 h en MP4. |
 | 🔖 **Vistas** | Guarda la rejilla con sus cámaras bajo un nombre y vuelve a ella con doble clic. |
-| 🧍 **Detección de personas** | Con Vision, en la rejilla y en pantalla completa, en SD o HD (solo macOS). |
+| 🧍 **Detección de personas** | Con Vision, en la rejilla y en pantalla completa, en SD o HD (macOS y Windows). |
 | 🪶 **Nativo** | Sin Electron ni navegador: un binario en Rust + egui. |
 
 Compatible con **Dahua, Hikvision, Reolink, ONVIF** y cualquier URL **RTSP** genérica.
@@ -45,7 +45,7 @@ Compatible con **Dahua, Hikvision, Reolink, ONVIF** y cualquier URL **RTSP** gen
 | Windows 10/11 x64 | [Iris-windows-x64-setup.exe](https://github.com/JvilleDev/iris/releases/latest/download/Iris-windows-x64-setup.exe) | [.exe portable](https://github.com/JvilleDev/iris/releases/latest/download/Iris-windows-x64-portable.exe) |
 | macOS 14+ (Apple Silicon e Intel) | [Iris-macos-universal.dmg](https://github.com/JvilleDev/iris/releases/latest/download/Iris-macos-universal.dmg) | — |
 
-**Iris necesita ffmpeg** para decodificar el video (no va incluido):
+**Iris necesita FFmpeg** para decodificar el video. Si no está instalado, lo descarga automáticamente para Windows x64 o macOS Intel/Apple Silicon y lo guarda en la carpeta de datos del usuario. Requiere conexión a Internet la primera vez. También puedes instalarlo manualmente:
 
 ```sh
 winget install ffmpeg     # Windows (o copia ffmpeg.exe junto a iris.exe)
@@ -122,7 +122,7 @@ Los clips se guardan en `Videos/Iris` (`Películas/Iris` en macOS).
 | | macOS | Windows |
 |---|---|---|
 | Decodificación por hardware (todos los flujos) | VideoToolbox | `-hwaccel auto` (D3D11VA/DXVA si hay) |
-| Detección de personas | Vision | aún no disponible |
+| Detección de personas | Vision | YOLOX-Nano local (CPU) |
 | Indicador de consumo | CPU, RAM y GPU | CPU y RAM |
 
 Cada flujo a la vista es un proceso ffmpeg (hasta 18 contando los de otras páginas que aún no
@@ -131,3 +131,5 @@ a abrirla.
 
 > Las carpetas `Sources/`, `Iris.xcodeproj` y `Services/` son la versión anterior en Swift; la app
 > actual está en [`src/`](src).
+
+El detector de Windows incluye [YOLOX-Nano](https://github.com/Megvii-BaseDetection/YOLOX) (licencia Apache 2.0). FFmpeg se descarga desde [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1); sus binarios y licencias están disponibles en ese enlace.

@@ -249,7 +249,7 @@ impl App {
         } else {
             (until, recordings::playback_url(host, ch.channel_number, self.playback.date, from, until))
         };
-        let worker = StreamWorker::spawn(format!("Grabación · {}", ch.display_name()), url, Mode::Playback(speed), self.log.clone(), self.ctx.clone());
+        let worker = StreamWorker::spawn_url(format!("Grabación · {}", ch.display_name()), url, Mode::Playback(speed), self.log.clone(), self.ctx.clone());
         let p = &mut self.playback;
         p.from = from;
         p.until = until;

@@ -1,4 +1,4 @@
-//! Detección de personas con el framework Vision de macOS (cuerpo completo + rostros),
+//! Detección de personas con Vision en macOS y YOLOX-Nano en Windows,
 //! sobre los JPEG de los flujos (SD o HD). Coordenadas normalizadas 0..1 con origen arriba-izquierda.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Cada cámara se analiza como mucho a este ritmo; más no se nota y calienta el equipo.
-const EVERY: Duration = Duration::from_millis(250);
+const EVERY: Duration = Duration::from_millis(750);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -87,7 +87,7 @@ struct Shared {
 }
 
 /// Unos pocos hilos compartidos por todas las cámaras: varias se analizan a la vez y con la
-/// rejilla llena se turnan, sin que Vision se quede con todos los núcleos.
+/// rejilla llena se turnan, sin que el detector se quede con todos los núcleos.
 pub struct PersonDetector {
     shared: Arc<Shared>,
     last: HashMap<Uuid, Arc<Vec<u8>>>,
@@ -99,7 +99,8 @@ impl PersonDetector {
         if !backend::AVAILABLE {
             return Self { shared, last: HashMap::new() };
         }
-        let workers = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4));
+        // El reconocimiento comparte CPU/GPU con la decodificación de video.
+        let workers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).clamp(1, 2));
         for _ in 0..workers {
             let (s, ctx) = (shared.clone(), ctx.clone());
             std::thread::Builder::new().name("vision".into()).spawn(move || work(&s, &ctx)).expect("spawn vision thread");
@@ -299,8 +300,18 @@ fn to_rect(bb: objc2_foundation::NSRect) -> Rect {
 }
 }
 
-/// Windows/Linux: sin detector nativo todavía; la vista HD funciona sin cajas.
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "windows", test))]
+#[path = "detect_windows.rs"]
+mod windows_backend;
+
+#[cfg(target_os = "windows")]
+mod backend {
+    pub const AVAILABLE: bool = true;
+    pub use super::windows_backend::analyze;
+}
+
+/// Otros sistemas aún no tienen detector.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod backend {
     use super::Detection;
     pub const AVAILABLE: bool = false;

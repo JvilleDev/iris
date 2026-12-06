@@ -87,6 +87,14 @@ pub struct Host {
     /// desactivar en cualquier momento; no borra ni pide de nuevo nada.
     #[serde(default)]
     pub p2p: bool,
+    /// MAC del equipo (`aa:bb:cc:dd:ee:ff`), para buscarlo en la red local en modo híbrido.
+    /// Vacía si no se conoce; se rellena al añadir (ONVIF/ISAPI/ARP) o a mano.
+    #[serde(default)]
+    pub mac: String,
+    /// Número de serie, para el fallback P2P en modo híbrido. Vacío si no se conoce;
+    /// se rellena al añadir o a mano. Sin él, `hybrid_target` no construye P2P.
+    #[serde(default)]
+    pub serial: String,
 }
 
 impl Host {
@@ -102,6 +110,8 @@ impl Host {
             channels: vec![],
             info: None,
             p2p: false,
+            mac: String::new(),
+            serial: String::new(),
         }
     }
 
@@ -109,10 +119,21 @@ impl Host {
         build_rtsp_url(self, ch.channel_number, quality, &ch.path)
     }
 
-    /// Número de serie ya detectado (consultando el equipo por su IP), si lo hay.
-    /// Es el único que acepta la conexión P2P: no se pide ni se escribe a mano.
+    /// Número de serie, si lo hay. Primero el campo `serial`; si no, el detectado en `info`.
+    /// Es lo que acepta la conexión P2P; se puede escribir a mano o autodetectar al añadir.
     pub fn known_serial(&self) -> Option<&str> {
+        if !self.serial.is_empty() {
+            return Some(self.serial.as_str());
+        }
         self.info.as_ref().map(|i| i.serial.as_str()).filter(|s| !s.is_empty())
+    }
+
+    /// MAC, si la hay. Primero el campo `mac`; si no, la detectada en `info`.
+    pub fn known_mac(&self) -> Option<&str> {
+        if !self.mac.is_empty() {
+            return Some(self.mac.as_str());
+        }
+        self.info.as_ref().map(|i| i.mac.as_str()).filter(|s| !s.is_empty())
     }
 
     /// Serie por el que se conecta, si el host va por P2P.
@@ -132,6 +153,44 @@ impl Host {
 /// Número de serie tal como lo espera la nube: sin espacios ni guiones y en mayúsculas.
 pub fn normalize_serial(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>().to_ascii_uppercase()
+}
+
+/// Target de conexión híbrido: local-primero por MAC→IP, fallback P2P.
+/// `local` es una plantilla RTSP con `{IP}` donde irá la IP hallada en la red local;
+/// `p2p` es `dahuap2p://…`, o `None` si no hay serial / marca soportada.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HybridTarget {
+    pub mac: String,
+    pub serial: String,
+    pub local: String,
+    pub p2p: Option<String>,
+}
+
+/// Placeholder de IP en `HybridTarget::local`.
+pub const HYBRID_IP: &str = "{IP}";
+
+/// Construye el target híbrido para un canal a partir del `Host`.
+pub fn hybrid_target(h: &Host, channel: u32, q: Quality, path: &str) -> HybridTarget {
+    let mac = h.known_mac().map(crate::deviceinfo::normalize_mac).unwrap_or_default();
+    let serial = h.known_serial().map(normalize_serial).unwrap_or_default();
+    let local = {
+        let mut c = h.clone();
+        c.p2p = false;
+        c.host = HYBRID_IP.to_string();
+        build_rtsp_url(&c, channel, q, path)
+    };
+    // El P2P de Dahua usa rutas Dahua; sin serial o en ONVIF no hay fallback P2P.
+    let p2p = if h.p2p && !serial.is_empty() && h.brand != Brand::Onvif {
+        let mut c = h.clone();
+        c.p2p = true;
+        c.brand = Brand::Dahua;
+        c.serial = serial.clone();
+        c.host.clear();
+        Some(build_rtsp_url(&c, channel, q, path))
+    } else {
+        None
+    };
+    HybridTarget { mac, serial, local, p2p }
 }
 
 /// Codifica como userinfo URL (RFC 3986): todo salvo no reservados.
@@ -307,6 +366,8 @@ pub struct ActiveChannel {
     pub channel_name: String,
     pub sub_url: String,
     pub main_url: String,
+    /// Ruta RTSP propia del canal (vacía = derivada de la marca); para reconstruir híbrido.
+    pub path: String,
 }
 
 impl ActiveChannel {
@@ -331,6 +392,24 @@ mod tests {
         assert_eq!(h.rtsp_url(&ch, Quality::Main), "rtsp://admin:p%40ss@10.0.0.5:554/Streaming/Channels/1031");
         h.brand = Brand::Reolink;
         assert_eq!(h.rtsp_url(&ch, Quality::Sub), "rtsp://admin:p%40ss@10.0.0.5:554/h264Preview_03_sub");
+    }
+
+    #[test]
+    #[test]
+    fn hybrid_target_builds_local_template_and_p2p() {
+        let mut h = Host::new("NVR", Brand::Dahua, "192.168.1.50", "554");
+        h.username = "admin".into();
+        h.password = "p@ss".into();
+        h.serial = "ab01234-paj00000".into();
+        h.mac = "AA-BB-CC-DD-EE-FF".into();
+        h.p2p = true; // P2P habilitado: se arma fallback P2P
+        let t = hybrid_target(&h, 1, Quality::Sub, "");
+        assert_eq!(t.mac, "aa:bb:cc:dd:ee:ff");
+        assert_eq!(t.serial, "AB01234PAJ00000");
+        // Plantilla local con {IP}, credenciales URL-encoded y puerto conservado.
+        assert!(t.local.starts_with("rtsp://admin:p%40ss@{IP}:554/cam/realmonitor?channel=1&subtype=1"), "{}", t.local);
+        // P2P: dahuap2p con serial normalizado y marca Dahua.
+        assert_eq!(t.p2p.as_deref(), Some("dahuap2p://admin:p%40ss@AB01234PAJ00000/cam/realmonitor?channel=1&subtype=1"), "{:?}", t.p2p);
     }
 
     #[test]

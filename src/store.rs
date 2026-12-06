@@ -78,6 +78,7 @@ impl Store {
                     channel_name: c.name.clone(),
                     sub_url: h.rtsp_url(c, Quality::Sub),
                     main_url: h.rtsp_url(c, Quality::Main),
+                    path: c.path.clone(),
                 })
             })
             .collect()

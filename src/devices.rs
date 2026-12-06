@@ -37,7 +37,7 @@ pub fn validate_p2p(name: &str, serial: &str) -> [Option<&'static str>; 3] {
 }
 
 /// El host tal como se guardará (o se probará) con lo escrito en el formulario.
-fn form_host(host: &Host, port_text: &str, serial: &str, info: Option<&crate::deviceinfo::DeviceInfo>) -> Host {
+fn form_host(host: &Host, port_text: &str, serial: &str, mac: &str, info: Option<&crate::deviceinfo::DeviceInfo>) -> Host {
     let mut host = host.clone();
     host.name = host.name.trim().to_string();
     host.host = host.host.trim().to_string();
@@ -45,8 +45,12 @@ fn form_host(host: &Host, port_text: &str, serial: &str, info: Option<&crate::de
         host.brand = Brand::Dahua;
     }
     host.port = if host.p2p || port_text.trim().is_empty() { host.brand.default_port().to_string() } else { port_text.trim().to_string() };
+    // Modo híbrido: se guardan MAC + serie + credenciales. Serie escrita; si no, la detectada en `info`.
+    let serial = normalize_serial(serial);
+    host.serial = if !serial.is_empty() { serial.clone() } else { info.map(|i| normalize_serial(&i.serial)).unwrap_or_default() };
+    let mac_norm = crate::deviceinfo::normalize_mac(mac);
+    host.mac = if !mac_norm.is_empty() { mac_norm } else { info.map(|i| i.mac.clone()).unwrap_or_default() };
     host.info = if host.p2p {
-        let serial = normalize_serial(serial);
         // La información de otro serie no vale para este.
         let mut info = info.filter(|i| i.serial == serial).cloned().unwrap_or_default();
         info.serial = serial;
@@ -483,6 +487,9 @@ impl App {
                 }
                 widgets::muted(ui, "NVR Dahua y derivados, con P2P activado. No hace falta estar en su red ni abrir puertos.");
             } else {
+                widgets::field_label(ui, "Serial (P2P / híbrido)");
+                let r = widgets::text_input(ui, &mut form.serial, "El de la etiqueta del equipo", None, true, 32.0, false, false);
+                if r.changed() { form.probe_error = None; }
                 widgets::field_label(ui, "Marca / protocolo");
                 let before = host.brand;
                 egui::ComboBox::from_id_salt("brand").width(ui.available_width()).selected_text(host.brand.label()).show_ui(ui, |ui| {
@@ -515,6 +522,8 @@ impl App {
                     }
                 });
             }
+            widgets::field_label(ui, "MAC (híbrido · buscar en red local)");
+            widgets::text_input(ui, &mut form.mac, "aa:bb:cc:dd:ee:ff", None, true, 32.0, false, false);
             ui.add_space(4.0);
             widgets::overline(ui, "Credenciales");
             ui.columns_const(|[a, b]| {
@@ -609,9 +618,9 @@ impl App {
             save = true;
         }
         if save {
-            self.save_host_and_discover(form_host(&host, &form.port_text, &form.serial, form.info.as_ref()));
+            self.save_host_and_discover(form_host(&host, &form.port_text, &form.serial, &form.mac, form.info.as_ref()));
         } else if !cancel {
-            let probe_h = probe.then(|| form_host(&host, &form.port_text, &form.serial, form.info.as_ref()));
+            let probe_h = probe.then(|| form_host(&host, &form.port_text, &form.serial, &form.mac, form.info.as_ref()));
             form.host = Some(host);
             self.form = Some(form);
             if let Some(h) = probe_h {
@@ -985,7 +994,7 @@ mod tests {
         typed.password = "p".into();
         // La información de otro equipo no se arrastra.
         let stale = crate::deviceinfo::DeviceInfo { serial: "ZZ99999PAJ99999".into(), model: "otro".into(), ..Default::default() };
-        let h = form_host(&typed, "", "ab01234paj00000", Some(&stale));
+        let h = form_host(&typed, "", "ab01234paj00000", "", Some(&stale));
         assert_eq!((h.name.as_str(), h.brand), ("Finca", Brand::Dahua));
         assert_eq!(h.via_serial(), Some("AB01234PAJ00000"));
         assert!(h.info.as_ref().unwrap().model.is_empty());

@@ -122,8 +122,8 @@ impl Pacer {
 }
 
 /// Frames por segundo que entrega ffmpeg en vivo.
-const TILE_FPS: u32 = 10;
-const HD_FPS: u32 = 15;
+const TILE_FPS: u32 = 20;
+const HD_FPS: u32 = 20;
 
 /// Colchón del video en vivo: la red entrega a rachas y, sin él, la imagen va a tirones.
 const BUFFER: Duration = Duration::from_millis(300);
@@ -150,7 +150,8 @@ impl Jitter {
 /// Lee los JPEG según llegan y los entrega a `show` con el ritmo de `Jitter`. Vuelve cuando
 /// ffmpeg cierra la salida. Si decodificar se atrasa, se saltan los ya vencidos.
 fn play_buffered(mut stdout: impl Read + Send + 'static, fps: u32, mut show: impl FnMut(Vec<u8>)) {
-    let (tx, rx) = mpsc::channel::<(Instant, Vec<u8>)>();
+    // Nunca retener una ráfaga ilimitada: el video viejo se descarta.
+    let (tx, rx) = mpsc::sync_channel::<(Instant, Vec<u8>)>(8);
     std::thread::spawn(move || {
         let mut jitter = Jitter { period: Duration::from_secs(1) / fps, next: None };
         let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
@@ -161,8 +162,9 @@ fn play_buffered(mut stdout: impl Read + Send + 'static, fps: u32, mut show: imp
                 Ok(n) => buf.extend_from_slice(&chunk[..n]),
             }
             while let Some(j) = next_jpeg(&mut buf) {
-                if tx.send((jitter.due(Instant::now()), j)).is_err() {
-                    return;
+                match tx.try_send((jitter.due(Instant::now()), j)) {
+                    Ok(()) | Err(mpsc::TrySendError::Full(_)) => {},
+                    Err(mpsc::TrySendError::Disconnected(_)) => return,
                 }
             }
             if buf.len() > 16_000_000 {
@@ -191,17 +193,30 @@ pub struct StreamWorker {
     spawned: Instant,
 }
 
+/// De dónde sale el flujo. `Url` = URL ya resuelta (rtsp/onvif/dahuap2p);
+/// `Hybrid` = local-primero por MAC→IP con fallback P2P (método de conexión por defecto).
+#[derive(Clone, Debug)]
+pub enum Source {
+    Url(String),
+    Hybrid(crate::model::HybridTarget),
+}
+
 impl StreamWorker {
-    pub fn spawn(label: String, url: String, mode: Mode, log: EventLog, ctx: eframe::egui::Context) -> Self {
+    pub fn spawn(label: String, source: Source, mode: Mode, log: EventLog, ctx: eframe::egui::Context) -> Self {
         let shared = Arc::new(Shared::default());
         *shared.status.lock().unwrap() = Some(Status::Connecting);
         let s = shared.clone();
         std::thread::Builder::new()
             .name(format!("stream-{label}"))
-            .spawn(move || run(s, label, url, mode, log, ctx))
+            .spawn(move || run(s, label, source, mode, log, ctx))
             .expect("spawn stream thread");
         let speed = if let Mode::Playback(speed) = mode { speed } else { 1 };
         Self { shared, speed, spawned: Instant::now() }
+    }
+
+    /// Atajo para una URL suelta (grabaciones, P2P ya resuelto…).
+    pub fn spawn_url(label: String, url: String, mode: Mode, log: EventLog, ctx: eframe::egui::Context) -> Self {
+        Self::spawn(label, Source::Url(url), mode, log, ctx)
     }
 
     /// Segundos esperando el primer frame desde que se abrió el flujo.
@@ -251,24 +266,9 @@ impl Drop for StreamWorker {
 
 const FFMPEG_INSTALL: &str = if cfg!(windows) { "winget install ffmpeg" } else { "brew install ffmpeg" };
 
-/// Busca ffmpeg junto al ejecutable (para distribuir uno propio), luego en rutas
-/// habituales y, por último, en el PATH.
+/// Busca o instala FFmpeg antes de iniciar el proceso.
 fn ffmpeg_path() -> String {
-    let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
-        let p = dir.join(exe);
-        if p.exists() {
-            return p.to_string_lossy().into_owned();
-        }
-    }
-    let known: &[&str] = if cfg!(target_os = "macos") {
-        &["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
-    } else if cfg!(windows) {
-        &["C:\\ffmpeg\\bin\\ffmpeg.exe", "C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe"]
-    } else {
-        &["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
-    };
-    known.iter().find(|p| std::path::Path::new(p).exists()).map(|p| p.to_string()).unwrap_or_else(|| exe.into())
+    crate::ffmpeg::path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| if cfg!(windows) { "ffmpeg.exe".into() } else { "ffmpeg".into() })
 }
 
 /// Decodificación por hardware, en todos los modos. Si el equipo no puede con un códec o se
@@ -372,6 +372,24 @@ fn redact(s: &str) -> String {
     out
 }
 
+/// Resuelve un target híbrido. Local-primero: si la MAC aparece en la red local (MAC→IP),
+/// se usa `rtsp://…@IP…`; si no está o `prefer_p2p`, se cae a `dahuap2p://…` (`p2p::resolve`).
+/// El caso "hay en LAN por MAC pero el RTSP local no responde" lo maneja el llamador reintentando con `prefer_p2p`.
+fn resolve_hybrid(h: &crate::model::HybridTarget, prefer_p2p: bool, log: &EventLog) -> Result<(String, bool), String> {
+    if !prefer_p2p && !h.mac.is_empty() {
+        if let Some(ip) = crate::discovery::find_ip_by_mac(&h.mac) {
+            let local = h.local.replace(crate::model::HYBRID_IP, &ip);
+            let resolved = if local.starts_with("onvif://") { crate::onvif::resolve_rtsp(&local).map_err(|e| format!("ONVIF local: {e}"))? } else { local };
+            return Ok((resolved, false));
+        }
+    }
+    if let Some(p2p) = &h.p2p {
+        crate::p2p::resolve(p2p, log).map(|u| (u, true))
+    } else {
+        Err(format!("híbrido: {} no está en la red local y no hay P2P", if h.mac.is_empty() { "el equipo".into() } else { h.mac.clone() }))
+    }
+}
+
 /// Espera antes de volver a lanzar ffmpeg: una cámara caída no se reintenta cada 2 s para siempre.
 fn retry_delay(failures: u32) -> Duration {
     Duration::from_secs((2u64 << failures.saturating_sub(1).min(4)).min(30))
@@ -392,39 +410,57 @@ fn retry_silently(raw: &str, connected: bool, since_start: Duration) -> bool {
             .any(|e| m.contains(e))
 }
 
-fn run(s: Arc<Shared>, label: String, url: String, mode: Mode, log: EventLog, ctx: eframe::egui::Context) {
+fn run(s: Arc<Shared>, label: String, source: Source, mode: Mode, log: EventLog, ctx: eframe::egui::Context) {
     let mut last_err = String::new();
     let (started, mut connected) = (Instant::now(), false);
     // Intentos seguidos sin un solo frame.
     let mut failures = 0u32;
+    // Híbrido: tras fallar el intento local, saltar directo a P2P en el siguiente; luego volver a probar local.
+    let mut prefer_p2p = false;
     while !s.stop.load(Ordering::Acquire) {
-        let resolved = if url.starts_with("onvif://") {
-            match crate::onvif::resolve_rtsp(&url) {
-                Ok(u) => u,
-                Err(e) => {
-                    report(&s, &log, &label, &mut last_err, format!("ONVIF: {e}"), &ctx);
-                    sleep_unless_stopped(&s, Duration::from_secs(5));
-                    continue;
+        let hybrid = matches!(&source, Source::Hybrid(_));
+        let (resolved, used_p2p) = match &source {
+            Source::Url(url) if url.starts_with("onvif://") => {
+                match crate::onvif::resolve_rtsp(url) {
+                    Ok(u) => (u, false),
+                    Err(e) => {
+                        report(&s, &log, &label, &mut last_err, format!("ONVIF: {e}"), &ctx);
+                        sleep_unless_stopped(&s, Duration::from_secs(5));
+                        continue;
+                    }
                 }
             }
-        } else if crate::p2p::is_p2p(&url) {
-            match crate::p2p::resolve(&url, &log) {
-                Ok(u) => u,
-                // Otro canal del mismo NVR ya está abriendo el túnel: no es un fallo,
-                // solo toca esperarlo. Sin aviso y reintentando pronto, para no dar
-                // la sensación de que la carga está rota o colgada.
+            Source::Url(url) if crate::p2p::is_p2p(url) => {
+                match crate::p2p::resolve(url, &log) {
+                    Ok(u) => (u, true),
+                    // Otro canal del mismo NVR ya está abriendo el túnel: no es un fallo,
+                    // solo toca esperarlo. Sin aviso y reintentando pronto, para no dar
+                    // la sensación de que la carga está rota o colgada.
+                    Err(e) if e == crate::p2p::OPENING => {
+                        sleep_unless_stopped(&s, Duration::from_millis(500));
+                        continue;
+                    }
+                    Err(e) => {
+                        report(&s, &log, &label, &mut last_err, format!("P2P: {e}"), &ctx);
+                        sleep_unless_stopped(&s, Duration::from_secs(5));
+                        continue;
+                    }
+                }
+            }
+            Source::Url(url) => (url.clone(), false),
+            Source::Hybrid(h) => match resolve_hybrid(h, prefer_p2p, &log) {
+                Ok((u, p2p)) => (u, p2p),
                 Err(e) if e == crate::p2p::OPENING => {
                     sleep_unless_stopped(&s, Duration::from_millis(500));
                     continue;
                 }
                 Err(e) => {
-                    report(&s, &log, &label, &mut last_err, format!("P2P: {e}"), &ctx);
+                    // No está en LAN por MAC y no hay P2P, o el P2P no respondió: reintentar.
+                    report(&s, &log, &label, &mut last_err, e, &ctx);
                     sleep_unless_stopped(&s, Duration::from_secs(5));
                     continue;
                 }
-            }
-        } else {
-            url.clone()
+            },
         };
 
         let child = ffmpeg_command()
@@ -436,7 +472,7 @@ fn run(s: Arc<Shared>, label: String, url: String, mode: Mode, log: EventLog, ct
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
-                report(&s, &log, &label, &mut last_err, format!("no se pudo lanzar ffmpeg: {e} ({FFMPEG_INSTALL})"), &ctx);
+                report(&s, &log, &label, &mut last_err, format!("no se pudo lanzar ffmpeg: {} ({FFMPEG_INSTALL})", crate::ffmpeg::path().err().unwrap_or_else(|| e.to_string())), &ctx);
                 sleep_unless_stopped(&s, Duration::from_secs(5));
                 continue;
             }
@@ -444,7 +480,13 @@ fn run(s: Arc<Shared>, label: String, url: String, mode: Mode, log: EventLog, ct
         let mut stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         *s.stats.lock().unwrap() = None;
+        let pid = child.id();
         *s.child.lock().unwrap() = Some(Tracked::new(child));
+        let watchdog_done = Arc::new(AtomicBool::new(false));
+        let watchdog_restarted = Arc::new(AtomicBool::new(false));
+        if !matches!(mode, Mode::Playback(_)) {
+            watch_video(s.clone(), pid, watchdog_done.clone(), watchdog_restarted.clone(), log.clone(), label.clone());
+        }
         if s.stop.load(Ordering::Acquire) {
             drop(s.child.lock().unwrap().take());
             return;
@@ -525,6 +567,7 @@ fn run(s: Arc<Shared>, label: String, url: String, mode: Mode, log: EventLog, ct
             }
         }
 
+        watchdog_done.store(true, Ordering::Release);
         drop(s.child.lock().unwrap().take());
         if s.stop.load(Ordering::Acquire) {
             return;
@@ -536,9 +579,14 @@ fn run(s: Arc<Shared>, label: String, url: String, mode: Mode, log: EventLog, ct
             set_status(&s, Status::Ended, &ctx);
             return;
         }
+        if watchdog_restarted.load(Ordering::Acquire) {
+            set_status(&s, Status::Connecting, &ctx);
+            sleep_unless_stopped(&s, Duration::from_secs(1));
+            continue;
+        }
         // Un flujo P2P que ya daba video y se corta suele ser el túnel, que cayó: se vuelve a
         // pedir sin aviso. Si tampoco entonces hay video, ese intento sí se reporta.
-        if got_frame && crate::p2p::is_p2p(&url) {
+        if got_frame && used_p2p {
             failures = 0;
             set_status(&s, Status::Connecting, &ctx);
             sleep_unless_stopped(&s, Duration::from_millis(500));
@@ -554,6 +602,8 @@ fn run(s: Arc<Shared>, label: String, url: String, mode: Mode, log: EventLog, ct
         let no_video = reason == NO_VIDEO;
         report(&s, &log, &label, &mut last_err, reason, &ctx);
         failures = if got_frame { 0 } else { failures + 1 };
+        // Híbrido: intento local sin ningún frame → probar P2P; si P2P no dio video, volver a probar local.
+        if hybrid { prefer_p2p = !got_frame && !used_p2p; }
         // Una entrada sin cámara no va a dar video por insistir. A la segunda, para descartar
         // un tropiezo; una que ya funcionó se sigue reintentando.
         if no_video && !connected && failures >= 2 {
@@ -563,6 +613,46 @@ fn run(s: Arc<Shared>, label: String, url: String, mode: Mode, log: EventLog, ct
         }
         sleep_unless_stopped(&s, retry_delay(failures));
     }
+}
+
+const VIDEO_STALL: Duration = Duration::from_secs(20);
+const VIDEO_MEMORY_LIMIT: u64 = 768 * 1024 * 1024;
+
+struct VideoHealth {
+    last_seq: u64,
+    last_frame: Instant,
+    over_limit: u8,
+}
+impl VideoHealth {
+    fn check(&mut self, seq: u64, paused: bool, memory: Option<u64>, now: Instant) -> Option<&'static str> {
+        if seq != self.last_seq || paused { self.last_seq = seq; self.last_frame = now; }
+        self.over_limit = if memory.is_some_and(|bytes| bytes > VIDEO_MEMORY_LIMIT) { self.over_limit.saturating_add(1) } else { 0 };
+        if self.over_limit >= 3 { Some("FFmpeg usó demasiada memoria") }
+        else if now.duration_since(self.last_frame) >= VIDEO_STALL { Some("el video dejó de recibir imágenes") }
+        else { None }
+    }
+}
+
+/// Libera un FFmpeg que dejó de producir imágenes o acumula demasiada memoria.
+/// La reproducción y el detector siguen independientes; solo se reinicia ese flujo.
+fn watch_video(s: Arc<Shared>, pid: u32, done: Arc<AtomicBool>, restarted: Arc<AtomicBool>, log: EventLog, label: String) {
+    let _ = std::thread::Builder::new().name("video-watchdog".into()).spawn(move || {
+        let mut health = VideoHealth { last_seq: s.seq.load(Ordering::Acquire), last_frame: Instant::now(), over_limit: 0 };
+        while !done.load(Ordering::Acquire) && !s.stop.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_secs(2));
+            if done.load(Ordering::Acquire) || s.stop.load(Ordering::Acquire) { break; }
+            let reason = health.check(s.seq.load(Ordering::Acquire), s.paused.load(Ordering::Acquire), crate::usage::process_memory(pid), Instant::now());
+            if let Some(reason) = reason {
+                let mut child = s.child.lock().unwrap();
+                if let Some(child) = child.as_mut().filter(|c| c.id() == pid) {
+                    log.warn(format!("{label}: {reason}; se reconecta el flujo"));
+                    restarted.store(true, Ordering::Release);
+                    let _ = child.kill();
+                }
+                break;
+            }
+        }
+    });
 }
 
 fn report(s: &Shared, log: &EventLog, label: &str, last: &mut String, msg: String, ctx: &eframe::egui::Context) {
@@ -596,6 +686,20 @@ pub fn next_jpeg(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stalled_and_memory_hungry_streams_are_restarted() {
+        let now = Instant::now();
+        let mut h = VideoHealth { last_seq: 1, last_frame: now, over_limit: 0 };
+        assert!(h.check(1, false, None, now + VIDEO_STALL - Duration::from_secs(1)).is_none());
+        assert_eq!(h.check(1, false, None, now + VIDEO_STALL), Some("el video dejó de recibir imágenes"));
+        assert!(h.check(2, false, None, now + VIDEO_STALL).is_none());
+        assert!(h.check(2, true, None, now + VIDEO_STALL * 2).is_none());
+        for _ in 0..2 { assert!(h.check(3, false, Some(VIDEO_MEMORY_LIMIT + 1), now + VIDEO_STALL * 2).is_none()); }
+        assert!(h.check(3, false, Some(VIDEO_MEMORY_LIMIT), now + VIDEO_STALL * 2).is_none());
+        for _ in 0..2 { assert!(h.check(3, false, Some(VIDEO_MEMORY_LIMIT + 1), now + VIDEO_STALL * 2).is_none()); }
+        assert_eq!(h.check(3, false, Some(VIDEO_MEMORY_LIMIT + 1), now + VIDEO_STALL * 2), Some("FFmpeg usó demasiada memoria"));
+    }
+
     use super::*;
 
     /// Extremo a extremo con un servidor RTSP real: se usa el binario go2rtc de la app
@@ -620,7 +724,7 @@ mod tests {
             .expect("go2rtc");
         std::thread::sleep(Duration::from_millis(1500));
         assert!(crate::rtsp::probe(url), "rtsp::probe debe ver 200 en DESCRIBE");
-        let w = StreamWorker::spawn("test".into(), url.into(), Mode::Tile, EventLog::default(), eframe::egui::Context::default());
+        let w = StreamWorker::spawn_url("test".into(), url.into(), Mode::Tile, EventLog::default(), eframe::egui::Context::default());
         let start = std::time::Instant::now();
         while w.status() != Status::Playing && start.elapsed() < Duration::from_secs(15) {
             std::thread::sleep(Duration::from_millis(100));

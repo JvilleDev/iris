@@ -197,6 +197,22 @@ fn scan_subnet(on_found: impl Fn(Discovered) + Sync) {
     });
 }
 
+/// MAC→IP en la red local. Primero la tabla ARP; si no está, escanea la subred /24
+/// (el escaneo hace intentos de conexión que pueblan ARP) y vuelve a leerla.
+/// `mac` se acepta con `:`/`-`/sin separadores; compara normalizada. `None` si no aparece.
+pub fn find_ip_by_mac(mac: &str) -> Option<String> {
+    let mac = crate::deviceinfo::normalize_mac(mac);
+    if mac.is_empty() {
+        return None;
+    }
+    let lookup = |t: &HashMap<String, String>| t.iter().find(|(_, m)| **m == mac).map(|(ip, _)| ip.clone());
+    if let Some(ip) = lookup(&arp_table()) {
+        return Some(ip);
+    }
+    scan_subnet(|_| {});
+    lookup(&arp_table())
+}
+
 /// `arp -a` → ip → mac, normalizado a `aa:bb:cc:dd:ee:ff` (macOS omite ceros a la izquierda).
 pub fn arp_table() -> HashMap<String, String> {
     let mut cmd = Command::new("arp");
@@ -297,7 +313,7 @@ pub fn parse_dahua_titles(text: &str) -> Vec<Channel> {
 /// genérico que contesta como Dahua pasa a ser Dahua.
 pub fn discover_channels(h: &Host, log: &EventLog) -> Option<(Brand, Vec<Channel>)> {
     log.info(format!("Iniciando autodescubrimiento de canales para {} ({})…", h.name, h.address()));
-    if h.brand == Brand::Generic && h.via_serial().is_none() {
+    if h.brand != Brand::Dahua && h.via_serial().is_none() {
         if let Found::Listed(channels) = dahua_titles(h, &h.host, Duration::from_secs(5)) {
             log.info(format!("{} es un equipo Dahua: {} canales.", h.name, channels.len()));
             return Some((Brand::Dahua, channels));

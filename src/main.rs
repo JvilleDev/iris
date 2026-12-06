@@ -9,6 +9,7 @@ mod deviceinfo;
 mod devices;
 mod discovery;
 mod export;
+mod ffmpeg;
 mod icons;
 mod live;
 mod log;
@@ -103,6 +104,7 @@ fn main() -> eframe::Result {
     }
     open::push(files);
     children::install();
+    ffmpeg::start();
     let mut viewport = egui::ViewportBuilder::default().with_title("Iris").with_inner_size([1440.0, 900.0]).with_min_inner_size([960.0, 600.0]);
     // Icono de la ventana y del Dock (también con `cargo run`, sin .app).
     viewport = viewport.with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo/icon-512.png")).expect("icono PNG válido"));

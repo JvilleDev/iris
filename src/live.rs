@@ -183,8 +183,8 @@ impl App {
                     self.kiosk = true;
                     self.toast(ToastKind::Info, "Pantalla completa · Esc para salir", false);
                 }
-                // Solo macOS tiene detector.
-                if used > 0 && cfg!(target_os = "macos") {
+                // El detector está disponible en macOS y Windows.
+                if used > 0 && cfg!(any(target_os = "macos", target_os = "windows")) {
                     let (icon, tip) = if self.grid_detections { (Icon::Person, "Detección de personas activada  (D)") } else { (Icon::PersonOff, "Detección de personas desactivada  (D)") };
                     ui.add_space(4.0);
                     widgets::keycap(ui, "D");

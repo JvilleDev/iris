@@ -1,6 +1,6 @@
 [package]
 name = "iris"
-version = "0.2.8"
+version = "0.2.9"
 edition = "2021"
 
 [dependencies]
@@ -42,6 +42,9 @@ objc2-foundation = "0.3.2"
 objc2-vision = "0.3.2"
 winit = { version = "0.30", default-features = false }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+tract-onnx = { version = "0.23.11", default-features = false }
+
 # `cargo run` sin optimizar tarda ~250 ms en decodificar un frame 1440p (3 fps).
 # Las dependencias (JPEG, egui) van a tope; solo se recompilan una vez.
 [profile.dev]
@@ -49,3 +52,6 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[dev-dependencies]
+tract-onnx = { version = "0.23.11", default-features = false }

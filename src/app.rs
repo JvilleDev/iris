@@ -6,7 +6,7 @@ use crate::log::{EventLog, Level};
 use crate::model::*;
 use crate::snapshots::Snapshots;
 use crate::store::Store;
-use crate::stream::{Mode, Status, StreamWorker};
+use crate::stream::{Mode, Source, Status, StreamWorker};
 use crate::theme::{self, c, r};
 use crate::viewer::Viewer;
 use crate::widgets::{self, idn, State};
@@ -41,8 +41,10 @@ pub struct HostForm {
     /// Información obtenida antes de guardar y si hay una consulta en curso.
     pub info: Option<crate::deviceinfo::DeviceInfo>,
     pub probing: bool,
-    /// Número de serie escrito, para conectar por P2P.
+    /// Número de serie escrito, para conectar por P2P y el fallback P2P híbrido.
     pub serial: String,
+    /// MAC escrita, para buscar el equipo en la red local (modo híbrido).
+    pub mac: String,
     /// Por qué falló la última prueba de conexión.
     pub probe_error: Option<String>,
 }
@@ -303,7 +305,17 @@ impl App {
 
     /// Crea/elimina flujos. Lo que deja de verse (pantalla completa, otra página, Dispositivos)
     /// sigue conectado en pausa durante `GRID_TTL` para volver al instante.
-    fn reconcile_streams(&mut self) {
+    /// Fuente de flujo en vivo: método híbrido (local por MAC→IP, fallback P2P).
+/// `mode` Tile→sub-stream, resto→main. Si no se encuentra el host, `Url` con lo guardado.
+fn live_source(&self, c: &ActiveChannel, mode: Mode) -> Source {
+    let q = if mode == Mode::Tile { Quality::Sub } else { Quality::Main };
+    match self.store.hosts.iter().find(|h| h.id == c.host_id) {
+        Some(h) => Source::Hybrid(crate::model::hybrid_target(h, c.channel_number, q, &c.path)),
+        None => Source::Url(if mode == Mode::Tile { c.sub_url.clone() } else { c.main_url.clone() }),
+    }
+}
+
+fn reconcile_streams(&mut self) {
         for id in std::mem::take(&mut self.retry) {
             for mode in GRID_MODES {
                 self.players.remove(&(id, mode));
@@ -318,10 +330,10 @@ impl App {
         // El HD tarda ~4 s en dar su primer frame: mientras tanto el flujo de la rejilla de
         // ese canal sigue decodificando como vista previa.
         let hd_ready = fs.is_some_and(|id| self.players.get(&(id, Mode::Hd)).is_some_and(|p| p.seq() > 0));
-        let mut wanted: Vec<(Uuid, Mode, String, String)> = vec![];
+        let mut wanted: Vec<(Uuid, Mode, String, Source)> = vec![];
         if let Some(fs) = &self.fullscreen {
             let c = &fs.channel;
-            wanted.push((c.id, Mode::Hd, c.display_name(), c.main_url.clone()));
+            wanted.push((c.id, Mode::Hd, c.display_name(), self.live_source(c, Mode::Hd)));
         }
         let channels = self.grid_channels();
         let page = self.store.layout.page_slots();
@@ -332,13 +344,12 @@ impl App {
         // La celda grande de 1+5 es la primera de cada página.
         let big = page.first().copied().flatten();
         for c in channels {
-            let mut mode = cell_mode(layout, big == Some(c.id), c.quality, hd_cells);
+            let mut mode = cell_mode(layout, big == Some(c.id), c.quality, hd_cells, crate::p2p::is_p2p(&c.sub_url));
             let mut kept_since = None;
             // Al cambiar de calidad a la vista, el flujo anterior sigue hasta que el nuevo dé imagen.
             let other = if mode == Mode::Tile { Mode::Hd } else { Mode::Tile };
             if visible.contains(&c.id) && self.textures.contains_key(&(c.id, other)) && self.players.get(&(c.id, mode)).is_none_or(|p| p.seq() == 0) {
-                let url = if other == Mode::Tile { c.sub_url.clone() } else { c.main_url.clone() };
-                wanted.push((c.id, other, c.display_name(), url));
+                wanted.push((c.id, other, c.display_name(), self.live_source(&c, other)));
             }
             if !visible.contains(&c.id) {
                 // Fuera de la vista (otra página, pantalla completa o Dispositivos) solo se
@@ -347,6 +358,11 @@ impl App {
                 mode = open;
                 let left = self.seen.get(&c.id).map_or(Duration::ZERO, |t| GRID_TTL.saturating_sub(t.elapsed()));
                 let preview = fs == Some(c.id) && !hd_ready;
+                // Los flujos P2P en pausa siguen consumiendo ancho de banda del relay y pueden
+                // ralentizar todas las cámaras visibles. Solo se conserva la vista previa.
+                if !preview && crate::p2p::is_p2p(&c.sub_url) {
+                    continue;
+                }
                 if left.is_zero() && !preview {
                     continue;
                 }
@@ -355,8 +371,7 @@ impl App {
                 }
                 kept_since = self.seen.get(&c.id).copied().filter(|_| !preview);
             }
-            let url = if mode == Mode::Tile { c.sub_url.clone() } else { c.main_url.clone() };
-            let stream = (c.id, mode, c.display_name(), url);
+            let stream = (c.id, mode, c.display_name(), self.live_source(&c, mode));
             match kept_since {
                 Some(seen) => hidden.push((seen, stream)),
                 None => wanted.push(stream),
@@ -369,7 +384,7 @@ impl App {
         if let Some(fs) = &self.fullscreen {
             let c = &fs.channel;
             if !hd_ready && !wanted.iter().any(|w| w.0 == c.id && w.1 != Mode::Hd) {
-                wanted.push((c.id, Mode::Tile, c.display_name(), c.sub_url.clone()));
+                wanted.push((c.id, Mode::Tile, c.display_name(), self.live_source(c, Mode::Tile)));
             }
         }
         for w in &wanted {
@@ -617,7 +632,8 @@ impl App {
         let probe_now = from_discovery;
         let probe_host = host.clone();
         let serial = host.known_serial().unwrap_or_default().to_string();
-        self.form = Some(HostForm { existing, from_discovery, host: Some(host), port_text, info, serial, ..Default::default() });
+        let mac = host.known_mac().unwrap_or_default().to_string();
+        self.form = Some(HostForm { existing, from_discovery, host: Some(host), port_text, info, serial, mac, ..Default::default() });
         // Desde el descubrimiento ya se conoce la IP: se consulta sin esperar a que el usuario pulse nada.
         if probe_now {
             self.probe_host(probe_host);
@@ -1278,10 +1294,11 @@ fn grid_mode(quality: Quality, hd_cells: usize) -> Mode {
     }
 }
 
-/// En 1+5 manda la posición: la grande en HD y las demás en SD, así que al cambiar la grande
-/// las dos cámaras cambian de calidad. En el resto, la de cada canal.
-fn cell_mode(layout: LayoutKind, big: bool, quality: Quality, hd_cells: usize) -> Mode {
+/// En 1+5 la celda grande usa HD salvo en P2P con calidad SD: el relay comparte ancho de banda
+/// con todas las cámaras. El usuario puede solicitar HD explícitamente o ampliar la cámara.
+fn cell_mode(layout: LayoutKind, big: bool, quality: Quality, hd_cells: usize, p2p: bool) -> Mode {
     match layout {
+        LayoutKind::OnePlusFive if big && p2p && quality == Quality::Sub => Mode::Tile,
         LayoutKind::OnePlusFive if big => Mode::Hd,
         LayoutKind::OnePlusFive => Mode::Tile,
         LayoutKind::Square => grid_mode(quality, hd_cells),
@@ -1307,9 +1324,11 @@ mod tests {
 
     #[test]
     fn in_one_plus_five_only_the_big_cell_is_hd() {
-        assert_eq!(cell_mode(LayoutKind::OnePlusFive, true, Quality::Sub, 0), Mode::Hd);
-        assert_eq!(cell_mode(LayoutKind::OnePlusFive, false, Quality::Main, 1), Mode::Tile);
-        assert_eq!(cell_mode(LayoutKind::Square, true, Quality::Sub, 0), Mode::Tile);
+        assert_eq!(cell_mode(LayoutKind::OnePlusFive, true, Quality::Sub, 0, false), Mode::Hd);
+        assert_eq!(cell_mode(LayoutKind::OnePlusFive, false, Quality::Main, 1, false), Mode::Tile);
+        assert_eq!(cell_mode(LayoutKind::Square, true, Quality::Sub, 0, false), Mode::Tile);
+        assert_eq!(cell_mode(LayoutKind::OnePlusFive, true, Quality::Sub, 0, true), Mode::Tile);
+        assert_eq!(cell_mode(LayoutKind::OnePlusFive, true, Quality::Main, 1, true), Mode::Hd);
     }
 
     #[test]

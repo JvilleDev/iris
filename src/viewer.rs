@@ -165,7 +165,7 @@ impl Viewer {
 
     /// Controles del visor para una barra: conmutador de recuadros (con el número de personas) y zoom.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
-        if self.detector.is_some() && cfg!(target_os = "macos") {
+        if self.detector.is_some() && cfg!(any(target_os = "macos", target_os = "windows")) {
             let count = self.detections().len();
             let (icon, text) = match (self.show_detections, count) {
                 (false, _) => (Icon::PersonOff, "Detección oculta".to_string()),
